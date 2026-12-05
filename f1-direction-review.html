@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="ol-build" content="f2227005">
+<meta name="robots" content="noindex, nofollow">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>资产方向复核 · OminiLab</title>
+<link rel="stylesheet" href="assets/style.css">
+<style>
+body { margin: 0; display: flex; flex-direction: column; min-height: 100vh }
+header { padding: .6rem 1.2rem; display: flex; align-items: center; justify-content: space-between }
+iframe { width: 100%; flex: 1; min-height: 88vh; border: 0 }
+#review-status { margin: 1rem }
+</style>
+</head>
+<body>
+<header><a href="catalog.html#accept">返回物体标注验收看板</a><div class="top-right"></div></header>
+<p id="review-status" role="status">正在加载复核页…</p>
+<iframe id="review" title="资产方向复核表" sandbox="allow-scripts allow-downloads" hidden></iframe>
+<script src="secure.js" data-load="assets/f1-review.js"></script>
+</body>
+</html>

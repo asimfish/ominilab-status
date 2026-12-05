@@ -1,0 +1,2771 @@
+/* Reader for the verified Step-3 site projection. All case data is loaded after site sign-in. */
+(async function () {
+  "use strict";
+  const main = document.querySelector("#workspace");
+  const esc = value => window.OL.esc(String(value));
+  const sections = {protocol:"论文方案", scene:"场景与路线", steps:"执行编排", hierarchy:"任务层级", tasks:"实验子任务库", library:"通用子任务类别库", atoms:"实验原子操作库", units:"采集单元", receipt:"运行回执"};
+  const actors = {MobileSingle:"移动小车", TitrationCell:"固定机械臂", analysis:"分析器"};
+  const states = {OK:"完成", FAILED:"失败", BLOCKED:"已阻止", UNKNOWN:"结果未知",
+    PASS_DEV:"符号演练通过", PENDING_OBSERVATION:"待观测", HALTED_UNKNOWN:"已停机核对"};
+  const scenarios = {nominal:"标称演练", low:"低浓度样本", missing:"缺少仪器读数", unknown:"滴定结果未知"};
+  const actionNames = {nav_move_to_dock:"移动至泊位", cabinet_open_door:"开柜", cabinet_close_door:"关柜",
+    mobile_pick_to_tray:"取物上托盘", mobile_place_from_tray:"从托盘放置", mobile_dispose_waste:"处置废液",
+    fixed_transfer_object:"机械臂移交", fixed_park_home:"机械臂归位", instrument_run_program:"仪器程序",
+    analysis_evaluate_readout:"计算并核验读数"};
+  const terms = {DOCK_HOME:"初始泊位", DOCK_STORAGE_CABINET:"东墙试剂柜", DOCK_ISLAND_EAST_HANDOFF:"岛台交接位",
+    DOCK_ISLAND_EAST_STANDBY:"岛台待机位", DOCK_WASTE_STATION:"废液站", FIXED_BENCH_ISLAND_MOUNT:"岛台固定基座",
+    at_registered_fixture_service_dock:"位于设施登记的服务泊位", at_registered_support_service_dock:"位于物料支撑面的服务泊位",
+    observed_door_open:"观测到柜门开启", observed_door_closed:"观测到柜门关闭", at_from_dock:"位于航段起点",
+    route_verified:"航段已通过静态校验", doors_closed:"柜门均已关闭", at_to_dock_within_tolerance:"在容差内抵达目标泊位",
+    object_at_source_or_on_tray:"物体在起始位置或托盘上", object_custody_at_destination:"确认物体移交到目标位置",
+    required_inputs_at_ports:"所需输入已到达仪器端口", program_completed:"程序执行完成",declared_observations_available:"获得指定的观测字段",
+    prior_observations_with_units:"前序读数齐全且单位匹配", formula_result_within_acceptance_bounds:"计算结果满足验收区间",
+    fixed_actor_available:"固定机械臂可用",arm_at_home:"机械臂已归位",StorageCabinet:"试剂柜",WasteStation:"废液站",
+    bench_north:"北侧工作台",bench_island:"岛台",FumeHood:"通风橱",Sink:"水槽",SolventCabinet:"溶剂柜"};
+  const pretty = val => terms[val] || actors[val] || val;
+  const target = (v, id, scope) => "#" + [active.id,v,id,scope].filter(Boolean).map(encodeURIComponent).join("/");
+  const jump = (v,id,label,scope) => '<a class="oc-button" href="'+esc(target(v,id,scope))+'">'+esc(label)+'</a>';
+  const code = s => '<code>'+esc(s)+'</code>';
+  const prop = (label, html) => '<div><dt>'+esc(label)+'</dt><dd>'+html+'</dd></div>';
+  const words = xs => xs.map(x=>esc(pretty(x))).join(" · ") || "—";
+  const tags = (xs,view) => xs.map(x=>jump(view,x,x)).join(" ");
+  const pill = (status,label) => window.OL.pill(status,label);
+  const statePill = status => pill(({PASS_DEV:"pass",OK:"pass",PENDING_OBSERVATION:"partial",UNKNOWN:"blocked",HALTED_UNKNOWN:"blocked",FAILED:"fail"})[status] || "pending",states[status] || status);
+  const pair = (k,q) => esc(k)+" "+code(Number(q.value.toFixed(5))+" "+q.unit);
+  const props = o => Object.entries(o).map(([k,q])=>pair(k,q)).join(" · ") || "—";
+  const jsonView = (label,data) => '<details><summary>'+esc(label)+'</summary><pre class="oc-code">'+esc(JSON.stringify(data,null,2))+'</pre></details>';
+  let portfolio, cases, active, tab, selected, query="", group="", lastScope="";
+  const top = document.querySelector("#tabs");
+  window.OL.initTheme(document.querySelector("#themeBtn"));
+  const pipeline=(window.STATUS && window.STATUS.pipeline ? window.STATUS.pipeline.steps : []);
+  top.innerHTML='<a class="tab" href="agents.html">Plan &amp; progress</a><a class="tab" href="updates.html">进展快报</a><a class="tab" href="vanguard.html">先锋实验</a><a class="tab" aria-selected="true" aria-current="page" href="orchestration.html">实验任务库</a>'+
+    pipeline.map(s=>'<a class="tab '+esc(s.id)+'" href="index.html#'+encodeURIComponent(s.groups[0])+'"><span class="badge">'+esc(s.n)+'</span>'+esc(s.title)+'</a>').join("")+
+    '<a class="tab" href="catalog.html">Assets &amp; scenes</a><a class="tab" href="real2sim.html">Real2sim</a><a class="tab" href="index.html#summary">Goals &amp; timeline</a>';
+
+  const siteMenu = top.closest("details");
+  if(siteMenu){
+    document.addEventListener("click",event=>{
+      if(siteMenu.open&&!siteMenu.contains(event.target))siteMenu.open=false;
+    });
+    siteMenu.addEventListener("keydown",event=>{
+      if(event.key==="Escape"){siteMenu.open=false;siteMenu.querySelector("summary").focus();}
+    });
+  }
+  function libraryHeading(title,summary,image,caption,action=""){
+    return '<header class="ol-heading"><div class="ol-heading-copy"><h1>'+esc(title)+'</h1><p>'+esc(summary)+'</p>'+action+'</div>'+
+      '<figure><img src="'+esc(image)+'" alt=""><figcaption>'+esc(caption)+'</figcaption></figure></header>';
+  }
+
+  function hero() {
+    const c=active;
+    const stats=[[1,"来源论文"],[c.protocol.length,"方案步骤"],[c.groups.length,"具身子任务"],[c.steps.length,"执行步骤"],[c.units.length,"采集单元"]];
+    const missing=c.room.inventory.filter(i=>i.binding.startsWith("PROVISIONAL")).length;
+    const picker=cases.length>1 ? '<div class="oc-select"><label for="casepick">实验</label><select id="casepick">'+
+      cases.map(x=>'<option value="'+esc(x.id)+'" '+(x===c?'selected':'')+'>'+esc(x.title)+'</option>').join("")+'</select></div>' : "";
+    return picker+'<section class="oc-hero"><div class="oc-intro"><div class="oc-topline"><i></i>实验任务库 / '+esc(c.paper)+'</div><h1>'+esc(c.title)+'</h1><div class="oc-tags">'+
+      statePill(c.runs.nominal.status)+' '+pill("partial",missing?"待绑定 "+missing+" 项库存":"待确认执行技能")+'</div><div class="oc-metrics">'+
+      stats.map(([n,label])=>'<div><strong>'+n+'</strong><small>'+label+'</small></div>').join("")+'</div></div>'+
+      (c.photo?'<figure class="oc-photo"><img alt="分析化学工站的仿真渲染图" src="'+esc(c.photo)+'"><figcaption>工站仿真画面</figcaption></figure>':'')+'</section>';
+  }
+
+  function protocolView() {
+    const c=active,level=portfolio?.packages?.P?.experiment_id===c.id?portfolio.entries.P.level:null;
+    const source=/^PMC\d+$/.test(c.paper) ? '<a class="oc-anchor" target="_blank" rel="noopener" href="https://pmc.ncbi.nlm.nih.gov/articles/'+esc(c.paper)+'/">'+esc(c.citation)+' ↗</a>' : esc(c.citation);
+    return '<section class="oc-panel"><div class="oc-head"><div><h2>论文与实验方案</h2><p>'+esc(c.paperTitle)+'</p></div></div>'+(level?'<p class="op-badges" data-reference-level><b class="op-level op-'+esc(level.id)+'">'+esc(level.id+" "+level.name)+'</b><small>'+esc(level.why.join("、"))+'</small></p>':'')+'<p>本案例依据 1 篇论文的分析方法整理出 '+c.protocol.length+' 个方案步骤，其中 '+c.protocol.filter(s=>s.origin==="paper").length+' 个来自原文。'+(c.library?'工站补充了空杯去皮。这个案例用于演示取样、定量移液、滴定和读数验收的完整链条。没有多篇候选论文的比较排名。':'')+'</p><p>'+esc(c.sourceSection)+'</p><p>'+source+'</p></section><div class="oc-cardgrid">'+
+      c.protocol.map(s=>{
+        const owners=c.groups.filter(g=>g.source.includes(s.id));
+        return '<article><small>'+esc(s.id)+' · '+(s.origin==="paper"?"论文方法":"工站协议")+'</small><h3>'+esc(s.title)+'</h3><p>'+
+          props(s.params)+'</p><div class="oc-buttons">'+(c.science?c.science.tasks.filter(t=>t.protocol_refs.includes(s.id)).map(t=>jump('steps',t.task_id,t.title)):owners.map(g=>jump("steps",c.steps.find(t=>t.group===g.id).id,g.id+" 执行步骤"))).join("")+'</div></article>';
+      }).join("")+'</div>';
+  }
+
+  function stepTitle(s) {
+    return s.action==="nav_move_to_dock" ? "移动小车从"+pretty(s.parameters.from_dock)+"驶往"+pretty(s.parameters.to_dock) : s.title;
+  }
+
+  function members(task){return active.steps.filter(s=>s.group===task);}
+  function phaseFor(task){return active.guide.phases.find(p=>p.tasks.includes(task));}
+  function typeFor(task){return active.guide.types.find(t=>t.id===active.guide.tasks[task].type);}
+  function spanOf(steps){return steps.length===1?steps[0].id:steps[0].id+"–"+steps.at(-1).id;}
+  function placeName(key){return active.guide?.places[key]||pretty(key);}
+  function taskRail(view,current,phases,collapsed=false,opened=""){
+    const guide=active.guide;
+    return '<aside class="oh-rail oc-list" aria-label="实验子任务"><header><h2>'+ (collapsed?"实验流程":"子任务列表") +'</h2></header><div class="oc-scroll">'+phases.map(p=>{
+      const expanded=!collapsed||p.id===opened||p.tasks.includes(current);
+      const caption=collapsed?'<a href="'+esc(target(view,p.id))+'" aria-expanded="'+expanded+'">'+esc(p.title)+'</a>':esc(p.title);
+      return '<section class="oh-rail-phase"><h3>'+caption+'</h3>'+(expanded?p.tasks.map(id=>{
+        const task=guide.tasks[id],steps=members(id);
+        return '<a class="oh-task" data-task="'+esc(id)+'" href="'+esc(target(view,id))+'" aria-current="'+(id===current)+'"><strong>'+esc(task.title)+'</strong><small>'+esc((active.executionTaxonomy?sliceClasses(steps).map(className).join(" / "):typeFor(id).title)+" · "+spanOf(steps))+'</small></a>'+(id===current?sliceMenu(steps,view):"");
+      }).join(""):"")+'</section>';
+    }).join("")+'</div></aside>';
+  }
+  function stepLinks(steps,view,current=""){
+    return '<ol class="oh-steps">'+steps.map(s=>'<li><a aria-current="'+(current===s.id?"step":"false")+'" href="'+esc(target(view,s.id))+'">'+code(s.id)+'<span>'+esc(stepTitle(s))+'</span></a></li>').join("")+'</ol>';
+  }
+  function taskPanel(taskId){
+    const meta=active.guide.tasks[taskId],steps=members(taskId);
+    return '<section class="oh-task-card"><div class="oh-line"><h3>'+esc(meta.title)+'</h3>'+(active.executionTaxonomy?classLinks(steps):jump("library",meta.type,typeFor(taskId).title))+'</div><p>'+esc(meta.description)+'</p>'+(active.executionTaxonomy?'<div class="ot-method-note">'+esc([...new Set(steps.map(s=>methodOf(s).title))].join(' / '))+'</div>':"")+stepLinks(steps,"steps")+
+      '<div class="oc-buttons">'+jump("scene",taskId,"在图中查看整个子任务")+'</div></section>';
+  }
+  function scienceTask(id) {
+    return active.science?.tasks.find(t=>t.task_id===id);
+  }
+  function scienceRows(id) {
+    return active.science.flow.bindings.filter(b=>b.task_id===id);
+  }
+  function scienceRail(view,id) {
+    const tasks=active.science.tasks;
+    const section=(title,rows)=>'<section><h3>'+esc(title)+'</h3>'+rows.map(t=>
+      '<a class="oh-task" data-science-task="'+esc(t.task_id)+'" href="'+esc(target(view,t.task_id))+'" aria-current="'+(t.task_id===id)+'"><small>'+esc(t.task_id)+'</small><strong>'+esc(t.title)+'</strong></a>'+(view==="scene"&&t.task_id===id?sceneChildren(id):"")).join("")+'</section>';
+    return '<aside class="oh-rail oc-list os-rail" aria-label="本实验任务"><div class="oc-scroll">'+section("科学子任务",tasks.filter(t=>t.kind!=="support"))+section("场景支持",tasks.filter(t=>t.kind==="support"))+'</div></aside>';
+  }
+  function actorText(actor) {
+    const local={unassigned_preparation_operator:"操作机器人待绑定",metrohm_omnis_1:"OMNIS 滴定仪",
+      Magnetic_Stirrer_1:"磁力搅拌器",Precision_Electronic_Balance_1:"电子天平",opentrons_flex_1:"Flex 移液工作站",
+      "analysis:pmc9222609_ta_evaluator":"酸度计算器"};
+    return local[actor]||pretty(actor);
+  }
+  function subtaskById(id){return active.science?.instances.find(i=>i.id===id);}
+  function taskInstances(id){return active.science.instances.filter(i=>i.parent_id===id);}
+  function coverage(){return active.science.coverage;}
+  function execution(i){return coverage().contracts[i.id];}
+  function standardLabel(i){return coverage().standards[execution(i).standard_id].title;}
+  function scienceRefs(id){
+    return coverage().by_scientific_task[id]||taskInstances(id).map(i=>({instance_id:i.id,relation:"direct",material_ids:[]}));
+  }
+  function linkedScience(id){
+    return Object.entries(coverage().by_scientific_task).flatMap(([goal,refs])=>{
+      const ref=refs.find(r=>r.instance_id===id);
+      return ref?[{goal,ref}]:[];
+    });
+  }
+  const routeScope=()=>location.hash.split("/")[3]||"";
+  function standardFilter(view,goal,selectedMode,refs){
+    const groups=coverage().standards;
+    return '<nav class="ox-switch" aria-label="执行标准">'+[["","全部"],...Object.entries(groups).map(([k,v])=>[k,v.title])].map(([id,label])=>{
+      const n=refs.filter(r=>!id||coverage().contracts[r.instance_id].standard_id===id).length;
+      return '<a aria-current="'+(selectedMode===id?"page":"false")+'" href="'+esc(target(view,goal,id))+'">'+esc(label)+' '+n+'</a>';
+    }).join("")+'</nav>';
+  }
+  function supportRow(ref,goal){
+    const i=subtaskById(ref.instance_id),d=execution(i),nav=d.navigation;
+    const material=ref.material_ids.map(materialLabel).join("、");
+    const route=nav?placeName(nav.from_dock)+" → "+placeName(nav.to_dock):"";
+    const text=nav?nav.purpose:instanceName(i);
+    return '<li data-related="'+esc(i.id)+'"><div><a href="'+esc(target("tasks",i.id,goal))+'">'+esc(text)+'</a><small>'+esc([standardLabel(i),className(d.execution_class),route,material?"关联物料 "+material:""].filter(Boolean).join(" · "))+'</small></div><a href="'+esc(target("scene",i.id,goal))+'">'+esc(nav?nav.leg_id+" 路线":"位置")+'</a></li>';
+  }
+  function scienceExecution(id,view){
+    const refs=scienceRefs(id),standards=coverage().standards;
+    const mode=Object.hasOwn(standards,routeScope())?routeScope():"";
+    const visible=refs.filter(r=>!mode||coverage().contracts[r.instance_id].standard_id===mode);
+    return standardFilter(view,id,mode,refs)+Object.entries(coverage().relations).map(([phase,label])=>{
+      const entries=visible.filter(r=>r.relation===phase);
+      if(!entries.length)return "";
+      if(phase==="direct")return '<section class="ox-phase" data-relation="direct"><h3>'+esc(label)+'</h3>'+entries.map(r=>instanceCard(subtaskById(r.instance_id))).join("")+'</section>';
+      return '<section class="ox-phase" data-relation="'+phase+'"><h3>'+esc(label)+'</h3><ul class="ox-support">'+entries.map(r=>supportRow(r,id)).join("")+'</ul></section>';
+    }).join("");
+  }
+  function standardDetail(i){
+    const d=execution(i),nav=d.navigation;
+    const rows=[prop("执行标准",esc(standardLabel(i))),prop("核验内容",esc(coverage().standards[d.standard_id].criteria)),prop(d.standard_id==="agent"?"Agent 调度目标":"操作机器人",esc(actorText(d.target_actor)))];
+    if(nav){
+      rows.push(prop("导航指令",code(d.schedule_tool)+" · "+code(nav.leg_id)),prop("行驶目的",esc(nav.purpose)),prop("计划载物",esc(nav.payload_ids.map(materialLabel).join("、")||"空车")),
+        prop("起点与终点",esc(placeName(nav.from_dock)+" → "+placeName(nav.to_dock))),
+        prop("首末朝向",esc(nav.start_yaw_deg+"° → "+nav.end_yaw_deg+"°")),
+        prop("计划最小净距",esc((nav.clearance_m*100).toFixed(2)+" cm")),prop("发车前核验",esc(d.preconditions.map(pretty).join("、"))),prop("到站验收",esc(d.success_predicates.map(pretty).join("、"))));
+    }else if(d.calls){
+      rows.push(prop("计划调用与读回",'<ol>'+d.calls.map(c=>'<li>'+code(c.command)+' '+esc(c.readback)+(c.function_id?' · '+code(c.function_id):' · 适配待绑定')+'</li>').join("")+'</ol>'));
+    }else if(d.formula_id){
+      rows.push(prop("公式",code(d.formula_id)),prop("输入观测",Object.values(d.input_observation_refs).map(code).join(" ")));
+    }
+    if(d.standard_id==="agent")rows.push(prop("结果未知时",esc(d.on_unknown==="HALT_AND_RECONCILE_LEDGER"?"停机并核对执行账本":"有界地重新观测状态")));
+    return '<dl class="oc-props">'+rows.join("")+'</dl>';
+  }
+  function sceneMode(id){
+    const mode=routeScope();
+    if(mode==="all"||mode==="direct")return mode;
+    return scienceRefs(id).filter(r=>r.relation==="direct").every(r=>coverage().contracts[r.instance_id].execution_class==="compute")?"direct":"all";
+  }
+  function sceneRefs(id){return scienceRefs(id).filter(r=>sceneMode(id)==="all"||r.relation==="direct");}
+  function scopeMenu(id){
+    return '<nav class="ox-switch" aria-label="场景显示范围">'+[["all","含关联物流"],["direct","仅本步执行"]].map(([mode,label])=>'<a aria-current="'+(sceneMode(id)===mode?"page":"false")+'" href="'+esc(target("scene",id,mode))+'">'+label+'</a>').join("")+'</nav>';
+  }
+  function sceneChildren(id){
+    const refs=scienceRefs(id);
+    return '<ul class="os-scene-tasks">'+refs.map(r=>{
+      const i=subtaskById(r.instance_id),nav=execution(i).navigation;
+      return '<li><a aria-current="'+(i.id===selected?"step":"false")+'" href="'+esc(target("scene",i.id,i.parent_id===id?"":id))+'"><small>'+esc(coverage().relations[r.relation])+'</small> '+esc(nav?nav.leg_id+" · "+nav.purpose:instanceName(i))+'</a></li>';
+    }).join("")+'</ul>';
+  }
+
+  function materialLabel(id){
+    return ({bottle_citric_sample_250ml:"原样瓶",bottle_di_water_500ml:"去离子水瓶",bottle_naoh_025m_500ml:"NaOH 滴定液瓶",kit_ph_buffers_4_7:"校准缓冲液套件",glass_beaker_100ml_1:"100 mL 玻璃烧杯"})[id]||active.room.inventory.find(m=>m.id===id)?.name||pretty(id);
+  }
+  function instanceName(i){
+    const r=i.roles;
+    if(i.category==="grasp")return "将"+materialLabel(r.object)+"从"+placeName(r.source)+"移至"+placeName(r.destination);
+    if(i.category==="place")return "将已持有的"+materialLabel(r.object)+"放到"+placeName(r.destination);
+    if(i.category==="navigate")return "从"+placeName(r.source)+"驶至"+placeName(r.destination);
+    if(i.category==="pipette")return "从"+materialLabel(r.source_material)+"向"+materialLabel(r.receiver)+"移入 "+r.method_parameters.target_dispense.value+" mL";
+    return i.title;
+  }
+  function categoryLink(id,instanceId=""){
+    const title=active.generalTypes?.types[id]?.name||active.science.categories[id].title;
+    return '<a class="oc-anchor" href="'+esc(target(active.generalTypes?"library":"tasks","type."+id,instanceId))+'">'+esc(title)+' '+code(id)+'</a>';
+  }
+  function atomLink(id){
+    return '<a class="oc-anchor" href="'+esc(target("atoms","action."+id))+'">'+esc(active.science.operations[id].title)+'</a>';
+  }
+  const variants={liquid_entry:"对准液面进入路径",submerge_active_region:"推进至感测部位浸液",submerged_in:"感测部位在目标液体中",fixture_entry:"对准配合轴线",advance_to_seat:"推进至就位条件",seated_in:"零件已在接口就位",approach:"接近目标",lift_while_held:"持物提起",carry_while_held:"持物移送",home:"归位",grasp_contact:"接近抓取接触点",hold:"握持",release:"释放",support:"目标支撑面",recovery_support:"回收支撑面",supported_by:"由目标面承托",open:"打开",closed:"关闭",sealed:"封闭",towards_receiver:"朝向接收端",upright:"恢复直立",transferred_to:"已转入接收端",probe_surface:"冲洗探头表面",rinse_cycle_completed:"冲洗周期完成",straight_forward:"直线前进",straight_reverse:"直线倒车",arc_forward:"弧线前进",arc_reverse:"弧线倒车",on:"启动",off:"停止"};
+  function operationLabel(a){
+    return atomLink(a.atom_id)+(a.variant?" · "+esc(variants[a.variant]||a.variant):"");
+  }
+  function adapterAtoms(id){
+    return active.hierarchy?.adapter_mapping[id]||[{atom_id:id}];
+  }
+  function atomSequence(atoms,showCycle=true){
+    const groups=[];
+    for(const a of atoms){
+      if(!groups.length||groups.at(-1).loop!==a.loop)groups.push({loop:a.loop,atoms:[]});
+      groups.at(-1).atoms.push(a);
+    }
+    let index=1;
+    return groups.map(g=>{
+      const start=index;index+=g.atoms.length;
+      const items=g.atoms.map(a=>{
+        let extra="";
+        if(a.route_segment){const e=a.route_segment.end;extra="终点 ("+e[0].toFixed(2)+", "+e[1].toFixed(2)+") m · 朝向 "+e[2].toFixed(1)+"°";}
+        else if(a.arguments?.support)extra=placeName(a.arguments.support);
+        else if(a.arguments?.volume_ul)extra=a.arguments.volume_ul+" µL";
+        else if(a.arguments?.slot)extra="槽位 "+a.arguments.slot;
+        else if(a.when)extra="仅在容器需要"+(a.variant==="open"||a.atom_id==="closure.open"?"开封":"封闭")+"时执行";
+        return '<li>'+operationLabel(a)+(extra?" · "+esc(extra):"")+'</li>';
+      }).join("");
+      const list='<ol class="os-atoms" start="'+start+'">'+items+'</ol>';
+      if(!g.loop||!showCycle)return list;
+      const label=g.loop==="feedback"?"循环加液并读取 pH，达到终点后退出":"按以下顺序完成一轮，共 "+g.atoms[0].repeat+" 轮";
+      return '<div class="os-cycle"><strong>'+esc(label)+'</strong>'+list+'</div>';
+    }).join("");
+  }
+  function taskGoal(i){
+    if(i.category==="grasp")return materialLabel(i.roles.object)+"已由"+placeName(i.roles.destination)+"承托，夹爪已释放。";
+    return active.science.categories[i.category].success;
+  }
+  function instanceCard(i,expanded=false,context=""){
+    const cat=active.science.categories[i.category];
+    const pending=i.atoms.some(a=>["required_adapter","symbolic_method_adapter","ifi_axis_only"].includes(a.binding));
+    return '<section class="os-slot" data-instance="'+esc(i.id)+'"><div class="oh-line"><h3><a class="oc-anchor" href="'+esc(target("tasks",i.id))+'">'+esc(instanceName(i))+'</a></h3><div class="oc-buttons">'+(active.hierarchy?jump("hierarchy",i.id,"查看技能与原子操作"):"")+jump("scene",i.id,"场景位置",context)+'</div>'+'</div><p>'+categoryLink(i.category,i.id)+' · '+esc(standardLabel(i)+" · "+className(cat.execution_class))+' · '+esc(actorText(i.roles.actor))+(pending?' · 含待绑定接口':'')+'</p><p>验收条件　'+esc(taskGoal(i))+'</p><details class="os-recipe" '+(expanded?'open':'')+'><summary>原子操作（按顺序）</summary>'+atomSequence(i.atoms)+(i.atoms.some(a=>a.refinement)?'<small>同一接口内部的动作属于计划细化，执行证据按接口回执记录。</small>':'')+'</details></section>';
+  }
+  function recipeView(c){
+    const segments=[];
+    for(const r of c.recipe){
+      if(!segments.length||segments.at(-1).loop!==r.loop)segments.push({loop:r.loop,parts:[]});
+      const html=r.kind==="route"?"按已验证航段依次选用 "+r.allowed.flatMap(adapterAtoms).map(operationLabel).join(" / "):r.atoms.flatMap(adapterAtoms).map(operationLabel).join(" → ");
+      segments.at(-1).parts.push(html);
+    }
+    return segments.map(s=>'<p>'+(s.loop?'<strong>'+esc(s.loop==="aliquot"?"按设定次数循环":"循环至规定终点")+'</strong>　':'')+s.parts.join(' → ')+'</p>').join("");
+  }
+  function catalogRail(kind,selectedId){
+    const isType=kind==="tasks",catalog=isType?active.science.categories:active.science.operations;
+    return '<aside class="oh-rail oc-list os-rail"><div class="oc-scroll">'+Object.values(coverage().standards).map(mode=>
+      '<section class="ox-standard"><h3>'+esc(mode.title)+'</h3>'+mode.classes.map(cls=>'<h4>'+esc(className(cls))+'</h4>'+Object.entries(catalog).filter(([,v])=>v.execution_class===cls).map(([id,v])=>
+        '<a class="oh-task" aria-current="'+(id===selectedId)+'" href="'+esc(target(isType&&active.generalTypes?"library":kind,(isType?"type.":"action.")+id))+'">'+esc(v.title)+' <small>'+esc(id)+'</small></a>').join("")).join("")+'</section>').join("")+'</div></aside>';
+  }
+  function backlinks(instances){
+    return '<ul class="os-backrefs">'+instances.map(i=>'<li>'+jump("tasks",i.id,instanceName(i))+' '+linkedScience(i.id).map(({goal})=>jump("steps",goal,scienceTask(goal).title)).join(" ")+'</li>').join("")+'</ul>';
+  }
+  function categoryPage(id){
+    const lib=active.science,c=lib.categories[id],uses=lib.instances.filter(i=>i.category===id);
+    return '<div class="oc-columns oh-plan">'+catalogRail("tasks",id)+'<article class="oc-panel"><small>'+esc(className(c.execution_class))+'</small><h2>'+esc(c.title)+'</h2>'+code(id)+(active.generalTypes?jump("library","type."+id,"查看通用类型定义"):"")+'<dl class="oc-props">'+prop("任务型",code(c.task_form))+prop("进入条件",esc(c.entry))+prop("验收条件",esc(c.success))+'</dl><h3>原子操作配方</h3>'+recipeView(c)+
+      (c.benchmark_refs.length?'<p>任务粒度参考　'+c.benchmark_refs.map(k=>sourceLink(lib.sources[k].name,lib.sources[k].url)).join(" · ")+'</p>':'')+'<h3>本实验中的子任务（'+uses.length+'）</h3>'+backlinks(uses)+'</article></div>';
+  }
+
+  function scientificPlan(){
+    const lib=active.science;
+    const t=scienceTask(selected)||scienceTask(lib.flow.scientific_order[0]);
+    const rows=scienceRows(t.task_id);
+    const groups=scienceExecution(t.task_id,"steps");
+    const stages=active.steps.filter(s=>rows.some(b=>short(b.step_id)===s.id));
+    const materialName=id=>active.room.inventory.find(m=>m.id===id)?.name||id;
+    const evidence=stages.map(s=>{
+      const p=s.parameters,liquid=p.liquid_transfer;
+      if(liquid&&liquid.volume_field)return prop("物料与体积回执",esc(materialName(liquid.source)+" → "+materialName(liquid.destination))+" · "+code(s.id+"."+liquid.volume_field));
+      if(p.input_observation_refs)return prop("引用的观测",Object.values(p.input_observation_refs).map(ref=>code(short(ref.split(".")[0])+"."+ref.split(".")[1])).join(" "));
+      return "";
+    }).join("");
+    return '<div class="oc-columns oh-plan">'+scienceRail("steps",t.task_id)+'<article class="oc-panel os-detail"><small>'+esc(t.task_id+" · "+({method:"论文方法",implementation:"工站实施",support:"场景支持"})[t.kind])+'</small><h2>'+esc(t.title)+'</h2><dl class="oc-props">'+prop("实验阶段",esc(t.stage_name))+prop("输入",esc(t.inputs))+prop("完成产物",esc(t.output))+evidence+'</dl>'+
+      (t.upstream_requirement?'<p class="oc-note">'+esc(t.upstream_requirement)+'</p>':'')+
+      '<div class="oc-buttons">'+jump("tasks",t.task_id,"查看定义与验收")+jump("scene",t.task_id,"在场景中查看")+'</div><h3 class="oh-subhead">执行子任务与关联物流</h3>'+groups+'</article></div>';
+  }
+  function experimentTasks(){
+    const lib=active.science,i=subtaskById(selected),task=scienceTask(selected);
+    if(i){
+      const cat=lib.categories[i.category],r=i.roles;
+      const refs=linkedScience(i.id);
+      const context=refs.find(x=>x.goal===routeScope())?.goal;
+      const links=refs.map(({goal,ref})=>jump("steps",goal,scienceTask(goal).title+" · "+coverage().relations[ref.relation])).join(" ");
+      const sites=r.source||r.destination?prop("位置",esc([r.source,r.destination].filter(Boolean).map(placeName).join(" → "))):"";
+      return '<div class="oc-columns oh-plan">'+catalogRail("tasks",i.category)+'<article class="oc-panel"><small>关联科学步骤</small><div>'+links+'</div>'+instanceCard(i,true,context)+standardDetail(i)+'<dl class="oc-props">'+prop("进入条件",esc(cat.entry))+sites+prop("执行片段",jump("steps",i.slice_id,i.slice_id))+prop("任务实例",code(i.id))+'</dl></article></div>';
+    }
+    const category=selected.startsWith("type.")?selected.slice(5):null;
+    if(Object.hasOwn(lib.categories,category))return categoryPage(category);
+    if(task){
+      const refs=task.protocol_refs.map(id=>jump("protocol",id,id)).join(" ");
+      const prev=task.predecessors.map(id=>jump("tasks",id,scienceTask(id).title)).join(" ");
+      return '<div class="oc-columns oh-plan">'+scienceRail("tasks",task.task_id)+'<article class="oc-panel">'+(active.hierarchy?jump("hierarchy",task.task_id,"展开任务层级"):"")+'<small>'+esc(task.task_id)+'</small><h2>'+esc(task.title)+'</h2><dl class="oc-props">'+prop("实验阶段",esc(task.stage_name))+prop("输入",esc(task.inputs))+prop("完成产物",esc(task.output))+prop("验收依据",esc(task.acceptance))+(refs?prop("协议步骤",refs):"")+(prev?prop("前置任务",prev):"")+(task.upstream_requirement?prop("上游输入",esc(task.upstream_requirement)):"")+'</dl><h3>执行子任务与关联物流</h3>'+scienceExecution(task.task_id,"tasks")+'</article></div>';
+    }
+    return '<div class="oc-columns oh-plan">'+catalogRail("tasks","")+'<article class="oc-panel"><h2>本实验子任务库</h2>'+lib.tasks.map(t=>'<section class="os-slot"><h3>'+jump("tasks",t.task_id,t.title)+'</h3><ol>'+taskInstances(t.task_id).map(i=>'<li>'+jump("tasks",i.id,instanceName(i))+' '+categoryLink(i.category,i.id)+'</li>').join("")+'</ol></section>').join("")+'</article></div>';
+  }
+  function experimentAtoms(){
+    const lib=active.science;
+    let id=selected.startsWith("action.")?selected.slice(7):selected;
+    const oldCategories={transfer:"grasp",navigate:"navigate",open_cabinet:"open_door",close_cabinet:"close_door",prepare_source:"prepare_source",secure_source:"secure_source",recover_vessel:"place",discard_waste:"pour",evaluate:"evaluate","analysis.evaluate":"evaluate","cabinet.open":"open_door","cabinet.close":"close_door","source.access":"prepare_source","source.secure":"secure_source"};
+    const oldAtoms={aspirate:"flex.aspirate",dispense:"flex.dispense",attach_tip:"flex.pick_up_tip",discard_tip:"flex.drop_tip",configure:"omnis.configure",verify_state:"instrument.read_state",rinse:"probe.rinse",immerse:"probe.immerse",read_ph:"omnis.read_ph",calibrate:"omnis.calibrate",tare:"balance.tare",stir_on:"stirrer.start",stir_off:"stirrer.stop",dose:"omnis.dose",end_titration:"omnis.stop",park_arm:"arm.home"};
+    if(Object.hasOwn(oldCategories,id))return categoryPage(oldCategories[id]);
+    if(Object.hasOwn(oldAtoms,id))id=oldAtoms[id];
+    const legacy=active.hierarchy?.adapter_mapping[id];
+    if(!Object.hasOwn(lib.operations,id)&&legacy?.length>1){
+      return '<div class="oc-columns oh-plan">'+catalogRail("atoms","")+'<article class="oc-panel"><h2>接口操作的细化</h2>'+code(id)+'<ol>'+legacy.map(a=>'<li>'+operationLabel(a)+'</li>').join("")+'</ol><p>这些操作共用原接口回执；独立物理观测仍需适配。</p></article></div>';
+    }
+    const alias=!Object.hasOwn(lib.operations,id)&&legacy?.length===1?id:null;
+    if(alias)id=legacy[0].atom_id;
+    const op=Object.hasOwn(lib.operations,id)?lib.operations[id]:null;
+    const rail=catalogRail("atoms",id);
+    if(!op)return '<div class="oc-columns oh-plan">'+rail+'<article class="oc-panel"><h2>本实验原子操作库</h2>'+active.executionTaxonomy.classes.map(c=>'<section class="os-slot"><h3>'+esc(className(c.id))+'</h3><div class="oc-buttons">'+Object.entries(lib.operations).filter(([,a])=>a.execution_class===c.id).map(([key])=>atomLink(key)).join("")+'</div></section>').join("")+'</article></div>';
+    const uses=lib.instances.filter(i=>i.atoms.some(a=>a.atom_id===id));
+    const cats=[...new Set(uses.map(i=>i.category))];
+    return '<div class="oc-columns oh-plan">'+rail+'<article class="oc-panel"><small>'+esc(className(op.execution_class))+' · 原子操作</small><h2>'+esc(op.title)+'</h2>'+code(id)+'<dl class="oc-props">'+prop("预期状态变化",esc(op.effect))+(op.channel?prop("状态通道",code(op.channel))+(op.resolution==="OPAQUE_ADAPTER"?prop("接口粒度","设备内部动作待适配，目前按取液槽就绪状态核验。"):"")+prop("操作",code(op.operator))+prop("对应原接口",op.aliases.map(code).join(" · ")):"")+(alias?prop("所选接口参数",operationLabel(legacy[0])):"")+'</dl><h3>使用该操作的子任务类别</h3><div class="oc-buttons">'+cats.map(id=>categoryLink(id)).join("　")+'</div><h3>具体子任务（'+uses.length+'）</h3>'+backlinks(uses)+'</article></div>';
+  }
+
+  function semanticSteps(){
+    if(active.science&&(!selected||scienceTask(selected)))return scientificPlan();
+    if(!active.guide)return stepsView();
+    const guide=active.guide,sl=requestedSlice(),step=active.steps.find(s=>s.id===(sl?sl.id.split(".")[0]:selected));
+    const task=step?.group|| (Object.hasOwn(guide.tasks,selected)?selected:null);
+    const phase=task?phaseFor(task):guide.phases.find(p=>p.id===selected)||guide.phases[0];
+    if(step){
+      selected=step.id;
+      const parent=active.science&&methodOf(step);
+      return '<section class="oh-crumb">'+(parent?jump("steps",parent.task_id,parent.title)+'<span>›</span>':"")+jump("steps",phase.id,phase.title)+'<span>›</span>'+jump("steps",task,guide.tasks[task].title)+
+        '<span>›</span>'+code(step.id)+(active.executionTaxonomy?classLinks([step]):jump("library",guide.tasks[task].type,typeFor(task).title))+'</section>'+stepsView(taskRail("steps",task,guide.phases,true));
+    }
+    return '<div class="oc-columns oh-plan">'+taskRail("steps",task,guide.phases,true,phase.id)+
+      '<article class="oc-panel"><div class="oc-topline">实验阶段 · '+esc(spanOf(active.steps.filter(s=>phase.tasks.includes(s.group))))+'</div><h2>'+esc(phase.title)+'</h2><p class="oh-purpose">'+esc(phase.goal)+'</p>'+
+      (task?[task]:phase.tasks).map(taskPanel).join("")+'</article></div>';
+  }
+  function libraryTabs(technical){
+    const guide=active.guide;
+    const options=[[guide.types[0].id,"按实验目的",!technical],[Object.keys(active.library)[0],"按执行操作",technical]];
+    return '<nav class="oh-switch" aria-label="类别层级">'+options.map(([id,title,on])=>'<a href="'+esc(target("library",id))+'" aria-current="'+(on?"page":"false")+'">'+esc(title)+'</a>').join("")+'</nav>';
+  }
+  const classAnchor=id=>"class-"+id;
+  function className(id){return ({embodied:"具身操作",mobile:"移动",instrument:"仪器调用",compute:"观测与分析"})[id]||active.executionTaxonomy.classes.find(c=>c.id===id).name;}
+  function sliceClasses(steps){return [...new Set(steps.flatMap(s=>active.frames[s.id].execution_slices.map(u=>u.class_id)))];}
+  function classLinks(steps){
+    if(active.generalTypes){
+      const ids=new Set(steps.map(s=>s.id));
+      return generalTypeLinks(active.science.instances.filter(i=>ids.has(short(i.step_id))));
+    }
+    return sliceClasses(steps).map(id=>jump("library",classAnchor(id),className(id))).join(" ");
+  }
+  function methodOperations(){
+    if(!active.science)return active.guide.method.operations;
+    return active.science.tasks.map(t=>({
+      task_id:t.task_id,title:t.title,description:t.output,protocol:t.protocol_refs,
+      scope:({method:"论文方法",implementation:"工站实施",support:"场景支持"})[t.kind],
+      steps:[...new Set(scienceRows(t.task_id).map(b=>short(b.step_id)))]
+    }));
+  }
+  function methodOf(step){return methodOperations().find(m=>m.steps.includes(step.id));}
+  function sourceLink(label,url){
+    let dest;try{dest=new URL(url);}catch(_){return esc(label);}
+    return dest.protocol==="https:"?'<a class="oc-anchor" href="'+esc(dest.href)+'" target="_blank" rel="noopener noreferrer">'+esc(label)+' ↗</a>':esc(label);
+  }
+  function requestedSlice(){
+    if(!active.executionTaxonomy)return null;
+    const key=location.hash.split("/")[2];
+    const id=subtaskById(key)?.slice_id||key;
+    return active.frames[id?.split(".")[0]]?.execution_slices?.find(u=>u.id===id)||null;
+  }
+  function sliceMenu(steps,view){
+    if(!active.executionTaxonomy)return "";
+    const current=requestedSlice();
+    return '<details class="ot-unit-picker" '+(current?'open':'')+'><summary>选择调度片段</summary>'+steps.map(s=>'<div><strong>'+esc(s.id+" · "+stepTitle(s))+'</strong>'+active.frames[s.id].execution_slices.map(u=>'<a aria-current="'+(u.id===current?.id)+'" href="'+esc(target(view,u.id))+'">'+code(u.id)+' '+esc(className(u.class_id))+' · '+esc(opLabel(u.operations[0].op_id))+'</a>').join("")+'</div>').join("")+'</details>';
+  }
+  function sliceList(step){
+    const slices=active.frames[step.id].execution_slices;
+    return '<ol class="ot-slices">'+slices.map(u=>{
+      const unbound=u.operations.some(o=>["required_adapter","symbolic_method_adapter","ifi_axis_only"].includes(o.binding));
+      return '<li class="'+(requestedSlice()?.id===u.id?'ot-picked':'')+'">'+jump("scene",u.id,u.id)+' <strong>'+esc(className(u.class_id))+'</strong> · '+esc(u.actor==="unassigned_preparation_operator"?"操作器待绑定":pretty(u.actor))+
+        (unbound?' <small>含待适配操作</small>':"")+'<p>'+esc(u.operations.map(o=>opLabel(o.op_id)).join(" → "))+'</p></li>';
+    }).join("")+'</ol>';
+  }
+  function methodCard(m){
+    const steps=active.steps.filter(s=>m.steps.includes(s.id));
+    return '<article class="ot-method"><small>'+esc(m.scope+" · "+(m.protocol.join(" / ")||"场景支持"))+'</small><h3>'+esc(m.title)+'</h3><p>'+esc(m.description)+'</p><div class="oc-buttons">'+
+      steps.map(s=>jump("steps",s.id,s.id)).join("")+'</div><div class="ot-class-tags">'+classLinks(steps)+'</div></article>';
+  }
+  function benchmarkLibrary(lib) {
+    const classes=active.executionTaxonomy.classes;
+    const [,stageKey,classKey]=selected.split(".");
+    const stage=lib.stages.find(s=>s.stage_id===stageKey)||lib.stages[0];
+    const cls=classes.find(c=>c.id===classKey)||classes[0];
+    const review=lib.review;
+    const release=review?'<section class="oc-panel" id="benchmark-review"><h2>全量交接复核 · '+esc(review.revision)+'</h2><p>'+
+      esc(review.experimentCount)+' 项实验中，'+esc(review.files)+' 份单场景文件通过结构校验。按新摘要复核，'+
+      esc(review.status.PARTIAL)+' 个片段待核验，'+esc(review.status.BLOCKED)+' 个阻断；所有片段均有可行或待核验模式的实验为 '+esc(review.eligible)+' 项。</p>'+
+      '<details><summary>第二轮采集候选归档 · '+esc(review.firstWave.length)+' 项 · '+esc(review.candidates)+' 个区域候选</summary><p>优先 '+esc(review.priority.join("、"))+'。另有 '+esc(review.bridges)+' 个仪器或计算桥接。所有候选均待绑定。</p><ul>'+
+      review.firstWave.map(b=>'<li>'+code(b.id)+'　'+esc(b.units)+' 个区域，'+esc(b.bridges)+' 个桥接</li>').join("")+'</ul></details>'+
+      '<details><summary>已登记的 '+esc(review.formulas.length)+' 个公式</summary><ul>'+review.formulas.map(f=>'<li>'+code(f)+'</li>').join("")+'</ul></details></section>':"";
+    const matrix=lib.stages.map(s=>{
+      const cells=classes.map(c=>{
+        const n=lib.matrix[s.stage_id][c.id].length;
+        const chosen=s===stage&&c===cls;
+        const link=target("library","matrix."+s.stage_id+"."+c.id);
+        return '<td>'+(n?'<a aria-label="'+esc(s.zh+"，"+c.name+"，"+n+" 种")+'" aria-current="'+(chosen?"true":"false")+'" href="'+esc(link)+'">'+n+'</a>':'<span>—</span>')+'</td>';
+      }).join("");
+      return '<tr><th scope="row">'+esc(s.zh)+'</th>'+cells+'</tr>';
+    }).join("");
+    const types=lib.matrix[stage.stage_id][cls.id].map(id=>{
+      const type=lib.types[id];
+      const modes=type.modes.map(m=>{
+        const required=[...m.devices,...m.labware];
+        return '<li><strong>'+esc(className(m.cls))+'</strong> '+code(m.id)+
+          (m.content.length?'<p>'+esc(m.content.join(" · "))+'</p>':'')+
+          (required.length?'<p>资源　'+esc(required.join("、"))+'</p>':'')+
+          (m.gaps.length?'<p>待登记功能　'+esc(m.gaps.join("、"))+'</p>':'')+'</li>';
+      }).join("");
+      return '<details><summary>'+esc(type.name)+'</summary><div class="ot-method"><small>'+esc(type.en)+'</small><ul>'+modes+'</ul></div></details>';
+    }).join("");
+    return release+'<section class="oc-columns ot-bench-grid"><article class="oc-panel"><h2>实验阶段 × 执行类别</h2><p>数字为各阶段登记和使用的子任务类型数。选择数字查看类型与候选执行方式。</p><div class="ot-matrix"><table><thead><tr><th scope="col">实验阶段</th>'+classes.map(c=>'<th scope="col">'+esc(c.name)+'</th>').join("")+'</tr></thead><tbody>'+matrix+'</tbody></table></div></article>'+
+      '<aside class="oc-panel" id="stage-types" tabindex="-1"><h2>'+esc(stage.zh)+'</h2><p>'+esc(cls.name)+'</p>'+(types||'<p>首批实例尚未覆盖。</p>')+'</aside></section>'+
+      '<section class="oc-panel"><h2>五项试点的房间初筛</h2>'+lib.pilots.map(p=>'<details><summary>'+esc([p.id,p.lab,p.status].join(" · "))+'</summary><p>'+esc(p.review)+'</p></details>').join("")+
+      '<p>PMC9222609 使用开发工站 '+code(lib.scene.id)+'，修订 '+code(lib.scene.revision)+'，底图 '+code(lib.scene.base)+'。13 间基础房间均缺 Flex；A-01、A-02 的 OMNIS 缺两点校准功能登记。</p></section>'+
+      '<section class="oc-panel"><details><summary>第 1 步的 25 种操作原语与技能级原子任务</summary><ul>'+lib.atomic.map(a=>'<li>'+code(a.code)+' '+esc(a.published_zh||a.zh)+' → '+esc(a.skill_ids.map(id=>lib.skills[id]).join("、"))+' · '+esc(className(a.execution_class))+'</li>').join("")+'</ul></details></section>';
+  }
+  function typeUses(id){return active.science.instances.filter(i=>i.category===id);}
+  function generalTypeLinks(instances){
+    return [...new Set(instances.map(i=>i.category))].map(k=>categoryLink(k)).join("　");
+  }
+  function fieldText(key,value){
+    if(["object","receiver","source_material"].includes(key))return materialLabel(value);
+    if(key==="liquid")return materialLabel(value);
+    if(["source","destination"].includes(key))return placeName(value);
+    if(key==="actor")return actorText(value);
+    if(value&&typeof value==="object"){
+      if(Object.hasOwn(value,"value"))return value.value+" "+value.unit;
+      if(Object.hasOwn(value,"min"))return value.min+"–"+value.max+" "+value.unit;
+      return Object.entries(value).map(([name,item])=>name+" = "+fieldText(name,item)).join(" · ");
+    }
+    return String(value);
+  }
+  function typeInstance(t,i){
+    const g=active.generalTypes,b=g.bindings[i.id];
+    return '<div class="og-instance" data-type-instance="'+esc(i.id)+'"><div>'+code(i.id)+' · '+esc(className(execution(i).execution_class))+'</div><h3>'+esc(instanceName(i))+'</h3><dl class="oc-props">'+t.parameters.map(k=>prop(g.parameters[k],esc(fieldText(k,b.arguments[k])))).join("")+'</dl><div class="oc-buttons">'+jump("tasks",i.id,"查看具体子任务")+jump("scene",i.id,"场景位置")+'</div></div>';
+  }
+  function typeSkills(id){
+    const h=active.hierarchy,t=h?.types[id];
+    if(!t)return "";
+    const skills='<p>'+t.skill_ids.map(k=>esc(h.skills[k].title)).join(' → ')+'</p>';
+    let comparison="";
+    if(h.entry_comparison[id]){
+      const rows=Object.entries(h.entry_comparison).map(([key,v])=>'<section class="oh-entry"><h3>'+categoryLink(key)+'</h3><p>'+esc(v.constraint)+'</p><dl class="oc-props">'+prop("验收关系",code(v.predicate))+prop("所需证据",esc(v.witness))+prop("尚未完成的情形",esc(v.counterexample))+'</dl></section>').join("");
+      comparison='<div class="oh-entry-grid">'+rows+'</div><p class="oc-note">本例使用两种标准缓冲液演示浸液。机械插入沿用第 1 步的具身技能 embodied.insert（LD），本实验有 0 个机械插入实例。</p>';
+    }
+    return '<section class="oc-panel"><h2>技能配方</h2><small>此配方的执行方式 · '+esc(className(t.recipe_execution_class))+'</small>'+skills+comparison+'</section>';
+  }
+  function skillSequence(i){
+    const h=active.hierarchy,groups=[];
+    for(const part of h.instances[i.id].skills){
+      const atoms=i.atoms.slice(part.begin,part.end),loop=atoms[0].loop;
+      if(!groups.length||groups.at(-1).loop!==loop)groups.push({loop,repeat:atoms[0].repeat,rows:[]});
+      const skill=h.skills[part.skill_id];
+      groups.at(-1).rows.push('<li data-skill="'+esc(part.skill_id)+'"><h4>'+esc(skill.title)+'</h4><p>'+esc(skill.goal)+'</p>'+atomSequence(atoms,false)+'</li>');
+    }
+    return groups.map(g=>{
+      const list='<ul class="oh-skill-list">'+g.rows.join("")+'</ul>';
+      if(!g.loop)return list;
+      const label=g.loop==="feedback"?"循环加液并读取 pH，达到终点后退出":"按以下顺序完成一轮，共 "+g.repeat+" 轮";
+      return '<section class="os-cycle"><strong>'+esc(label)+'</strong>'+list+'</section>';
+    }).join("");
+  }
+  function hierarchyView(){
+    const h=active.hierarchy,i=subtaskById(selected),rootId=i?h.instances[i.id].parent:(Object.hasOwn(h.roots,selected)?selected:"TA03"),root=h.roots[rootId];
+    const top='<section class="oc-panel"><small>完整实验</small><h2>'+esc(active.title)+'</h2><p>按科学任务选择执行子任务，再展开它使用的技能和原子操作。房间准备与清场另列，共用物流可从多个科学任务追溯到同一实例。</p></section>';
+    const rail='<aside class="oh-rail oc-list"><div class="oc-scroll">'+h.ordered_roots.map(key=>{
+      const r=h.roots[key];
+      return '<a class="oh-task" aria-current="'+(key===rootId)+'" href="'+esc(target("hierarchy",key))+'"><small>'+esc(r.kind==="support"?"房间支持任务":"科学子任务")+' · '+esc(key)+'</small>'+esc(r.title)+'</a>';
+    }).join("")+'</div></aside>';
+    const links=(ids)=>'<ol class="oh-tree">'+ids.map(id=>{
+      const child=subtaskById(id);
+      return '<li><a href="'+esc(target("hierarchy",id))+'">'+esc(instanceName(child))+'</a><small>'+esc(active.generalTypes.types[child.category].name)+' · '+esc(standardLabel(child))+' · '+esc(id)+'</small></li>';
+    }).join("")+'</ol>';
+    const detail=i?'<section class="oh-inspect" data-hierarchy-instance="'+esc(i.id)+'"><nav class="oh-crumb">'+jump("hierarchy",rootId,root.title)+'<span>›</span>'+code(i.id)+'</nav><small>执行子任务</small><h2>'+esc(instanceName(i))+'</h2><p>'+categoryLink(i.category,i.id)+' · '+esc(standardLabel(i))+'</p><p>验收条件　'+esc(active.generalTypes.types[i.category].success)+'</p><div class="oc-buttons">'+jump("scene",i.id,"在场景定位")+jump("tasks",i.id,"查看参数与执行者")+'</div><h3>技能与原子操作</h3>'+skillSequence(i)+(i.atoms.some(a=>a.refinement==="PLANNED_WITHIN_ADAPTER")?'<p class="oc-note">此处细化了一个接口内部的动作。各动作的独立观测仍待设备适配。</p>':'')+'</section>':
+      '<section data-hierarchy-root="'+esc(rootId)+'"><small>'+esc(root.kind==="support"?"房间支持任务":"科学子任务")+' · '+esc(rootId)+'</small><h2>'+esc(root.title)+'</h2><p>'+esc(scienceTask(rootId).acceptance)+'</p><h3>直属执行子任务（'+root.children.length+'）</h3>'+links(root.children)+(root.support_refs?.length?'<details><summary>关联物流与场景支持（'+root.support_refs.length+'）</summary>'+links(root.support_refs)+'</details>':'')+'</section>';
+    const note='<details class="oc-panel"><summary>与 LabUtopia 评测层级的对应</summary><p>LabBench 的 L1 考察基础交互，L2 组合短程任务，L4 再组合成长程流程。这里用有序技能和子任务表达组合关系。L3 考察跨条件泛化，L5 考察含移动操作的综合任务，两者用作评测维度。</p>'+sourceLink("LabUtopia §4.1",h.labbench_source)+'</details>';
+    return top+'<div class="oc-columns oh-plan">'+rail+'<article class="oc-panel oh-hierarchy">'+detail+'</article></div>'+note;
+  }
+  function peerTypePage(t){
+    const uses=typeUses(t.type_id),g=active.generalTypes;
+    const focus=uses.find(i=>i.id===routeScope())||uses[0];
+    const local=active.science.categories[t.type_id];
+    const refs=t.examples.length?'<section class="oc-panel"><h2>其他实验的同类交接记录</h2><ul>'+t.examples.map(x=>'<li>'+code(x.instance)+'　'+esc(x.name)+' · '+esc(className(x.mode))+'</li>').join("")+'</ul></section>':"";
+    return '<section class="oc-panel og-type" data-type-id="'+esc(t.type_id)+'"><div class="oh-line"><h2>'+esc(t.name)+'</h2>'+jump("library","","全部子任务类别")+'</div>'+code(t.type_id)+'<dl class="oc-props">'+prop("参数",esc(t.parameters.map(k=>g.parameters[k]).join("、")))+prop("进入条件",esc(t.entry))+prop("完成条件",esc(t.success))+prop("可用执行方式",esc(t.execution_classes.map(className).join(" / ")))+'</dl></section>'+
+      typeSkills(t.type_id)+
+      (focus?'<section class="oc-panel"><h2>本实验的参数绑定</h2>'+typeInstance(t,focus)+(uses.length>1?'<details class="og-more"><summary>选择本实验的其他实例（'+(uses.length-1)+'）</summary><ul>'+uses.filter(i=>i!==focus).map(i=>'<li>'+jump("library","type."+t.type_id,instanceName(i),i.id)+'</li>').join("")+'</ul></details>':'')+'</section>':'')+
+      (local?'<section class="oc-panel"><h2>本实验的原子操作配方</h2><p>'+esc(className(local.execution_class))+'</p>'+recipeView(local)+'</section>':'')+refs;
+  }
+  function peerTypeLibrary(filter){
+    const g=active.generalTypes;
+    const filters=[["","全部"],["embodied","具身操作"],["mobile","移动"],["instrument","仪器调用"],["compute","计算"]];
+    const list=Object.values(g.types).filter(t=>!filter||t.execution_classes.includes(filter));
+    const options=filters.map(([id,label])=>'<a aria-current="'+(filter===id?"page":"false")+'" href="'+esc(target("library",id?classAnchor(id):""))+'">'+esc(label)+'</a>').join("");
+    const rows=list.map(t=>{
+      const uses=typeUses(t.type_id),ex=uses.find(i=>scienceTask(i.parent_id).kind!=="support")||uses[0];
+      return '<article class="og-row" data-peer="'+esc(t.type_id)+'"><div><h3>'+jump("library","type."+t.type_id,t.name)+'</h3>'+code(t.type_id)+'</div><div><small>参数</small><p>'+esc(t.parameters.map(k=>g.parameters[k]).join("、"))+'</p></div><div><small>'+uses.length+' 个本实验实例</small><p>'+(ex?jump("tasks",ex.id,instanceName(ex)):'—')+'</p></div></article>';
+    }).join("");
+    return '<section class="oc-panel"><div class="oh-line"><h2>执行子任务类型</h2><span>'+list.length+' 种类型</span></div><nav class="ox-switch" aria-label="按执行方式筛选">'+options+'</nav><div class="og-list">'+rows+'</div></section><div class="oc-buttons">'+jump("library","matrix","跨实验交接索引")+jump("library","method","按论文方法查看编排")+'</div>';
+  }
+
+  function executionLibrary(){
+    const c=active,t=c.executionTaxonomy,method=c.guide?.method;
+    if(c.generalTypes){
+      const tid=selected.startsWith("type.")?selected.slice(5):"";
+      if(Object.hasOwn(c.generalTypes.types,tid))return peerTypePage(c.generalTypes.types[tid]);
+      if(selected!=="method"&&!selected.startsWith("task-")&&selected.split(".")[0]!=="matrix"){
+        const legacy={navigation:"mobile",analysis:"compute",setup:"instrument",measurement:"instrument",liquid:"instrument",manipulation:"embodied",access:"embodied"};
+        const cls=t.classes.find(v=>classAnchor(v.id)===selected)?.id||legacy[selected]||"";
+        return peerTypeLibrary(cls);
+      }
+    }
+    if(!t||!method)return semanticLibrary();
+    const alias={navigation:"mobile",analysis:"compute",setup:"instrument",measurement:"instrument",liquid:"instrument",manipulation:"embodied",access:"embodied"};
+    const legacyPurpose=selected.startsWith("task-");
+    const showMethod=selected==="method"||legacyPurpose;
+    const showMatrix=!!c.benchmarkLibrary && selected.split(".")[0]==="matrix";
+    const chosen=t.classes.find(v=>classAnchor(v.id)===selected||alias[selected]===v.id)||t.classes[0];
+    const switcher='<nav class="oh-switch" aria-label="分类视角">'+(c.generalTypes?jump("library","","通用子任务类别库"):"")+'<a href="'+esc(target("library",classAnchor("embodied")))+'" aria-current="'+(!showMethod&&!showMatrix?"page":"false")+'">按执行类别</a><a href="'+esc(target("library","method"))+'" aria-current="'+(showMethod?"page":"false")+'">按论文方法</a>'+(c.benchmarkLibrary?'<a href="'+esc(target("library","matrix"))+'" aria-current="'+(showMatrix?"page":"false")+'">跨实验阶段索引</a>':"")+'</nav>';
+    const count=c.steps.reduce((n,s)=>n+c.frames[s.id].execution_slices.length,0);
+    const head='<section class="oc-panel"><div class="oh-line"><h2>论文方法与执行编排</h2>'+switcher+'</div><p class="oc-note">'+esc(method.title)+' · '+sourceLink("原论文 "+method.locator,method.url)+'</p><p class="oc-note">'+count+' 个执行片段。每段绑定一种执行类别，可回到所属的科学子任务或场景支持任务。</p></section>';
+    if(showMatrix)return '<section class="oc-panel"><div class="oh-line"><h2>跨实验交接索引</h2>'+switcher+'</div></section>'+benchmarkLibrary(c.benchmarkLibrary);
+    if(showMethod){
+      const methods=methodOperations();
+      const visible=legacyPurpose?methods.filter(m=>m.steps.some(id=>c.guide.tasks[c.steps.find(s=>s.id===id).group].type===selected)):methods;
+      return head+'<section class="oc-cardgrid">'+(visible.length?visible:methods).map(methodCard).join("")+'</section>';
+    }
+    const rows=c.steps.filter(s=>sliceClasses([s]).includes(chosen.id));
+    const menu=t.classes.map(v=>{
+      const n=c.steps.reduce((n,s)=>n+c.frames[s.id].execution_slices.filter(u=>u.class_id===v.id).length,0);
+      return '<a class="oh-type" href="'+esc(target("library",classAnchor(v.id)))+'" aria-current="'+(chosen===v)+'"><strong>'+esc(v.name)+'</strong><small>'+n+' 个执行片段</small></a>';
+    }).join("");
+    const specs=methodOperations().map(m=>{
+      const relevant=rows.filter(s=>m.steps.includes(s.id));
+      if(!relevant.length)return "";
+      const ops=[...new Set(relevant.flatMap(s=>c.frames[s.id].execution_slices.filter(u=>u.class_id===chosen.id).flatMap(u=>u.operations.map(o=>o.op_id))))];
+      return '<section class="ot-method"><small>'+esc(m.scope+" · "+(m.protocol.join(" / ")||"场景支持"))+'</small><h3>'+esc(m.title)+'</h3><p>'+esc(m.description)+'</p><div class="oc-buttons">'+relevant.flatMap(s=>c.frames[s.id].execution_slices.filter(u=>u.class_id===chosen.id).map(u=>jump("steps",u.id,u.id))).join("")+'</div><details><summary>查看本类操作</summary><ul class="oh-gloss">'+ops.map(op=>'<li>'+esc(opLabel(op))+code(op)+'</li>').join("")+'</ul></details></section>';
+    }).join("");
+    const refs=chosen.id==="embodied"?'<section class="oc-panel"><h2>具身技能的基准参考</h2>'+t.benchmarks.map(ref=>'<div class="ot-method"><strong>'+sourceLink(ref.name,ref.url)+'</strong><p>'+esc(ref.relation)+'</p>'+jump("steps",ref.step,"查看 "+ref.step)+'</div>').join("")+'</section>':"";
+    return head+'<section class="oc-columns oh-plan"><aside class="oc-list oh-types">'+menu+'</aside><article class="oc-panel"><h2>'+esc(chosen.name)+'</h2><p class="oh-purpose">'+esc(chosen.definition)+'</p>'+specs+'</article></section>'+refs+'<div class="oc-buttons"><a class="oc-button" href="tasklib.html">跨实验行为与仪器功能库</a></div>';
+  }
+
+  function semanticLibrary(){
+    if(!active.guide)return libraryView();
+    const guide=active.guide,technical=Object.hasOwn(active.library,selected);
+    const types=technical?Object.entries(active.library).map(([id,g])=>({id,title:g.name})):guide.types;
+    const current=types.find(t=>t.id===selected)||types[0];
+    const ops=technical?active.library[current.id].operations:null;
+    const related=active.steps.filter(s=>technical?active.frames[s.id].op_ids.some(op=>Object.hasOwn(ops,op)):guide.tasks[s.group].type===current.id);
+    const groups=active.groups.filter(g=>related.some(s=>s.group===g.id));
+    const categories=types.map(t=>{
+      const n=technical?Object.keys(active.library[t.id].operations).length:Object.values(guide.tasks).filter(row=>row.type===t.id).length;
+      return '<a class="oh-type" aria-current="'+(current===t)+'" href="'+esc(target("library",t.id))+'"><strong>'+esc(t.title)+'</strong><small>'+n+(technical?" 项操作":" 个子任务")+'</small></a>';
+    }).join("");
+    const usage=groups.map(g=>'<div class="oh-usage"><div><small>'+esc(phaseFor(g.id).title)+'</small><h3>'+esc(guide.tasks[g.id].title)+'</h3></div>'+jump("steps",technical?related.find(s=>s.group===g.id).id:g.id,spanOf(related.filter(s=>s.group===g.id))+" 查看步骤")+'</div>').join("");
+    const glossary=technical?'<ul class="oh-gloss">'+Object.entries(ops).map(([id,title])=>'<li><strong>'+esc(title)+'</strong>'+code(id)+'</li>').join("")+'</ul>':"";
+    return '<section class="oc-panel"><div class="oh-line"><h2>子任务类别库</h2>'+libraryTabs(technical)+'</div><p class="oc-note">'+(technical?"从设备或机器人的具体动作查找调用它的实验子任务。":"按实验员要完成的工作查找子任务。选择类别可看到它用在哪个实验阶段。")+'</p></section>'+
+      '<section class="oc-columns oh-plan"><aside class="oc-list oh-types">'+categories+'</aside><article class="oc-panel"><h2>'+esc(current.title)+'</h2>'+
+      (technical?glossary:'<p class="oh-purpose">'+esc(current.description)+'</p>')+'<h3 class="oh-subhead">本实验中的子任务</h3>'+usage+(technical?'<div class="oc-buttons"><a class="oc-button" href="tasklib.html">查看跨实验的行为与仪器功能库</a></div>':"")+'</article></section>';
+  }
+
+  function sceneSelection(){
+    const c=active,g=c.guide,u=unitFor(selected);
+    const slice=requestedSlice();
+    const single=c.steps.find(s=>s.id===(slice?slice.id.split(".")[0]:selected)||c.frames[s.id].leg_id===selected);
+    const context=c.science&&subtaskById(selected)&&linkedScience(selected).some(x=>x.goal===routeScope())?scienceTask(routeScope()):null;
+    const science=c.science&&!u&&(context||scienceTask(selected)||(!selected?scienceTask(c.science.flow.scientific_order[0]):single?scienceTask(methodOf(single).task_id):null));
+    const scope=science?new Set(sceneRefs(science.task_id).map(r=>short(subtaskById(r.instance_id).step_id))):null;
+    const relevant=scope?c.steps.filter(s=>scope.has(s.id)):[];
+    const task=single?.group||relevant[0]?.group||(u?c.steps.find(s=>s.id===short(u.covered_step_ids[0])).group:
+      Object.hasOwn(g.tasks,selected)?selected:g.phases[0].tasks[0]);
+    const steps=u?c.steps.filter(s=>u.covered_step_ids.some(id=>short(id)===s.id)):single?[single]:science?relevant:members(task);
+    const pins=[],fragments=[],seen=new Map();
+    function register(v,s,observation=false){
+      if(!v)return;
+      const key=v.xyz_m.slice(0,2).join(",");
+      if(!seen.has(key)){seen.set(key,pins.length);pins.push({xy:v.xyz_m.slice(0,2),names:[],steps:[],observation});}
+      const pin=pins[seen.get(key)],name=placeName(v.key);
+      if(!pin.names.includes(name))pin.names.push(name);
+      if(!pin.steps.includes(s.id))pin.steps.push(s.id);
+    }
+    for(const s of steps){
+      const frame=c.frames[s.id],slices=slice?[slice]:science?frame.execution_slices:null;
+      const instance=subtaskById(selected);
+      const locations=slices?slices.map(u=>({...frame,...u.location,...(instance?.category==="place"?{origin:null}:{})})): [frame];
+      for(const f of locations){
+        if(!f.target){
+          for(const ref of Object.values(s.parameters.input_observation_refs||{}))register(c.frames[short(ref.split(".")[0])]?.target,s,true);
+          continue;
+        }
+        register(f.origin,s);register(f.target,s);
+        const leg=c.room.legs.find(l=>l.id===f.leg_id);
+        if(leg||f.origin&&f.origin.xyz_m.slice(0,2).join()!==f.target.xyz_m.slice(0,2).join())fragments.push({s,leg,f});
+      }
+    }
+    const coords=pins.map(p=>p.xy).concat(fragments.flatMap(v=>v.leg?.trace||v.leg?.waypoints.map(w=>w.xy_m)||[]));
+    const xs=coords.map(p=>p[0]),ys=coords.map(p=>p[1]);
+    const pad=Math.max(.45,...fragments.map(v=>v.leg?.chassis_xy_m?Math.hypot(...v.leg.chassis_xy_m)/2+.08:0));
+    const extent=coords.length?[Math.min(...xs)-pad,Math.min(...ys)-pad,0,Math.max(...xs)+pad,Math.max(...ys)+pad,0]:null;
+    return {task,science,single,slice,unit:u,steps,pins,fragments,extent};
+  }
+  const driving={leg:"",index:0,timer:0};
+  function chosenLeg(ctx){
+    const legs=ctx.fragments.map(f=>f.leg).filter(l=>l?.trace);
+    return legs.find(l=>l.id===driving.leg)||legs[0];
+  }
+  function hull(points){
+    const pts=points.slice().sort((a,b)=>a[0]-b[0]||a[1]-b[1]);
+    function side(a){
+      const h=[];
+      for(const p of a){
+        while(h.length>=2){const v=h.at(-2),w=h.at(-1);if((w[0]-v[0])*(p[1]-v[1])-(w[1]-v[1])*(p[0]-v[0])>0)break;h.pop();}
+        h.push(p);
+      }
+      return h.slice(0,-1);
+    }
+    return side(pts).concat(side(pts.reverse()));
+  }
+  function chassisLayer(leg,X,Y,k){
+    const [length,width]=leg.chassis_xy_m;
+    const points=leg.trace.map(([x,y,yaw])=>{
+      const a=yaw*Math.PI/180,co=Math.cos(a),si=Math.sin(a);
+      return [[1,1],[1,-1],[-1,-1],[-1,1]].map(([i,j])=>[X(x+i*length/2*co-j*width/2*si),Y(y+i*length/2*si+j*width/2*co)]);
+    });
+    const polygon=p=>p.map(q=>q.map(n=>n.toFixed(2)).join(",")).join(" ");
+    const swept=points.slice(1).map((p,i)=>"M"+polygon(hull(points[i].concat(p)))+"Z").join(" ");
+    const spacing=Math.max(1,Math.floor(points.length/8));
+    const outlines=points.filter((_,i)=>i%spacing===0||i===points.length-1).map(p=>'<polygon points="'+polygon(p)+'"/>').join("");
+    return '<g class="ot-sweep"><path fill-rule="nonzero" d="'+swept+'"/></g><g class="ot-outlines">'+outlines+'</g>';
+  }
+  function chassisGlyph(l,X,Y,k){
+    const [len,wid]=l.chassis_xy_m.map(m=>k*m),idx=Math.min(driving.index,l.trace.length-1),[x,y,h]=l.trace[idx];
+    return '<g id="ot-body" data-leg-id="'+esc(l.id)+'" data-k="'+k+'" data-x="'+X(0)+'" data-y="'+Y(0)+'" transform="translate('+X(x)+' '+Y(y)+') rotate('+(-h)+')"><rect x="'+(-len/2)+'" y="'+(-wid/2)+'" width="'+len+'" height="'+wid+'" rx="2"/><path d="M '+(len*.12)+' '+(-wid*.2)+' L '+(len*.45)+' 0 L '+(len*.12)+' '+(wid*.2)+' Z"/></g>';
+  }
+  function motionControls(ctx){
+    const legs=ctx.fragments.map(f=>f.leg).filter(l=>l?.trace);
+    const l=chosenLeg(ctx);
+    if(!l)return "";
+    const select=legs.length>1?'<select id="ot-leg" aria-label="选择要回放的航段">'+legs.map(v=>'<option '+(v.id===l.id?'selected':'')+'>'+esc(v.id)+'</option>').join("")+'</select>':code(l.id);
+    return '<section class="ot-motion">'+select+'<strong>底盘位姿回放</strong><span>车体 '+esc(l.chassis_xy_m.join(" × "))+' m · 全程静态净距下界 '+(l.clearance_m*100).toFixed(2)+' cm</span><label>轨迹进度<input id="ot-progress" type="range" min="0" max="'+(l.trace.length-1)+'" value="'+driving.index+'"></label><button class="oc-button" id="ot-play">播放</button><output id="ot-pose"></output><small>阴影为车身扫过范围，轮廓为沿途姿态；按位姿采样播放，未标定实车速度。</small><details><summary>规划假设与净距校验</summary><p>以收臂底盘为刚体，允许前进、倒行和停车转向。候选圆弧半径为 '+esc(active.convention.candidate_radii_m.join(" / "))+' m。每至多 1 cm 或 1° 核验车体与墙面、障碍物的净距，并扣除采样间最远车角的位移余量。车轮转向能力、动态障碍及突出载荷仍需原生运行验证。</p></details></section>';
+  }
+  function updateMotion(index){
+    const body=main.querySelector("#ot-body");
+    if(!body)return;
+    const leg=active.room.legs.find(l=>l.id===body.dataset.legId),idx=Math.max(0,Math.min(index,leg.trace.length-1));
+    const [x,y,yaw]=leg.trace[idx],k=Number(body.dataset.k);
+    driving.index=idx;
+    body.setAttribute("transform","translate("+(Number(body.dataset.x)+x*k)+" "+(Number(body.dataset.y)-y*k)+") rotate("+(-yaw)+")");
+    main.querySelector("#ot-progress").value=idx;
+    const seg=leg.segments.find(s=>s.trace_end>=idx);
+    const label=idx===0?"起始位姿":seg.kind==="pivot"?"原地转向":(seg.kind==="arc"?"圆弧":"直线")+(seg.gear<0?"倒行":"前进");
+    main.querySelector("#ot-pose").textContent=label+" · XY ("+x.toFixed(2)+", "+y.toFixed(2)+") m · 车头 "+yaw.toFixed(1)+"°";
+  }
+  function stopMotion(){
+    clearInterval(driving.timer);driving.timer=0;
+    const b=main.querySelector("#ot-play");if(b)b.textContent="播放";
+  }
+  function playMotion(){
+    if(driving.timer){stopMotion();return;}
+    const slider=main.querySelector("#ot-progress"),max=Number(slider.max);
+    if(driving.index>=max)updateMotion(0);
+    main.querySelector("#ot-play").textContent="暂停";
+    driving.timer=setInterval(()=>{updateMotion(driving.index+1);if(driving.index>=max)stopMotion();},75);
+  }
+
+  function drawTaskOverlay(ctx,X,Y,route,line,scale){
+    const parts=[],seen=new Set(),positions=[];
+    for(const {leg,f} of ctx.fragments){
+      const key=leg?.id||[f.origin.xyz_m.slice(0,2),f.target.xyz_m.slice(0,2)].join(";");
+      if(seen.has(key))continue;
+      seen.add(key);
+      parts.push(leg?route(leg,"route oh-active-route"):line(f.origin.xyz_m,f.target.xyz_m,"oa-transfer oh-transfer"));
+      if(!leg){
+        const a=f.origin.xyz_m,b=f.target.xyz_m;
+        const angle=Math.atan2(Y(b[1])-Y(a[1]),X(b[0])-X(a[0]))*180/Math.PI;
+        parts.push('<path class="oh-direction oh-flow-direction" transform="translate('+X(.35*a[0]+.65*b[0])+' '+Y(.35*a[1]+.65*b[1])+') rotate('+angle+') scale('+scale+')" d="M -6 -4 L 5 0 L -6 4 Z"/>');
+      }
+      if(leg&&!ctx.single)for(const w of leg.waypoints.filter(w=>w.motion==="forward"||w.motion==="reverse")){
+        parts.push('<path class="oh-direction" transform="translate('+X(w.xy_m[0])+' '+Y(w.xy_m[1])+') rotate('+(-w.yaw_deg)+')" d="M -5 -3 L 5 0 L -5 3 Z"/>');
+      }
+    }
+    ctx.pins.forEach((p,i)=>{
+      const x=X(p.xy[0]),y=Y(p.xy[1]);
+      const candidates=[[15,-16],[-16,-16],[16,17],[-16,17],[0,-33],[0,33],[34,0],[-34,0],[32,-32],[-32,32]];
+      const [dx,dy]=candidates.find(([a,b])=>positions.every(([u,v])=>Math.hypot(x+a*scale-u,y+b*scale-v)>=23*scale))||candidates[0];
+      positions.push([x+dx*scale,y+dy*scale]);
+      const direct=ctx.pins.length<=4&&p.names.length===1?'<text class="oh-pin-label" style="text-anchor:'+(dx<0?'end':'start')+'" x="'+(dx+(dx<0?-13:13))+'" y="'+(dy+4)+'">'+esc(p.names[0])+'</text>':"";
+      parts.push('<g transform="translate('+x+' '+y+') scale('+scale+')" class="oh-pin'+(p.observation?" oh-source":"")+'" data-site-pin="'+(i+1)+'"><title>'+esc(p.names.join(" / ")+" · "+p.steps.join("、"))+'</title><line x1="0" y1="0" x2="'+dx+'" y2="'+dy+'"/><circle cx="0" cy="0" r="3"/><circle class="oh-number" cx="'+dx+'" cy="'+dy+'" r="10"/><text x="'+dx+'" y="'+(dy+4)+'">'+(i+1)+'</text>'+direct+'</g>');
+    });
+    return parts.join("");
+  }
+  function overviewInset(ctx){
+    if(!mapState.zoom||!ctx.extent)return "";
+    const [x,y,right,top]=active.room.bounds;
+    const rect=(b,cls)=>'<rect class="'+cls+'" x="'+b[0]+'" y="'+(-b[3])+'" width="'+(b[2]-b[0])+'" height="'+(b[3]-b[1])+'"/>';
+    const e=ctx.unit?.bbox_world_m||ctx.extent;
+    return '<figure class="oh-inset"><svg role="img" aria-label="当前作业区在全室的位置" viewBox="'+[x,-top,right-x,top-y].join(" ")+'">'+rect(active.room.bounds,"mini-floor")+active.room.obstacles.map(o=>rect(o.box,"mini-fixture")).join("")+rect([e[0],e[1],e[3],e[4]],"mini-focus")+'</svg><figcaption>全室位置</figcaption></figure>';
+  }
+  function sceneWorkspace(ctx,svg,stepDetail,materials){
+    const c=active,g=c.guide,t=g.tasks[ctx.task],phase=phaseFor(ctx.task);
+    const parent=ctx.science,taskId=parent?.task_id||ctx.task,taskTitle=parent?.title||t.title;
+    const taskSteps=parent?c.steps.filter(s=>scienceRefs(taskId).some(r=>short(subtaskById(r.instance_id).step_id)===s.id)):members(ctx.task);
+    const choices=c.science?c.science.tasks.map(t=>[t.task_id,t.title]):c.groups.map(x=>[x.id,g.tasks[x.id].title]);
+    const current=subtaskById(selected);
+    const name=current?instanceName(current):ctx.slice?opLabel(ctx.slice.operations[0].op_id)+(ctx.slice.operations.length>1?"等 "+ctx.slice.operations.length+" 项操作":""):ctx.unit?c.units.find(u=>u.id===short(ctx.unit.unit_id)).title:ctx.single?stepTitle(ctx.single):taskTitle;
+    const title=current?current.id+" · "+c.science.categories[current.category].title:ctx.slice?ctx.slice.id+" · "+className(ctx.slice.class_id):ctx.unit?short(ctx.unit.unit_id)+" · 单元覆盖区":ctx.single?ctx.single.id+" · "+taskTitle:parent?taskId+" · "+(parent.kind==="support"?"场景支持":"科学子任务"):ctx.task+" · "+phase.title;
+    const taskPick='<label class="oh-mobile-picker">选择子任务<select id="scene-task-select">'+(choices.some(([id])=>id===taskId)?'':'<option value="" disabled selected>选择本实验任务</option>')+choices.map(([id,name])=>'<option value="'+esc(id)+'" '+(id===taskId?"selected":"")+'>'+esc(name)+'</option>').join("")+'</select></label>';
+    const selector='<label class="oh-picker">查看步骤<select id="oa-step"><option value="'+esc(taskId)+'">整个子任务</option>'+taskSteps.map(s=>'<option value="'+s.id+'" '+(s.id===ctx.single?.id?"selected":"")+'>'+esc(s.id+" · "+stepTitle(s))+'</option>').join("")+'</select></label>';
+    const legend=ctx.pins.map((p,i)=>'<li><b>'+(i+1)+'</b><span>'+esc(p.names.join(" / "))+'</span></li>').join("");
+    const route=current&&execution(current).navigation;
+    const desc=route?route.purpose+"。"+(route.payload_ids.length?"计划载物为"+route.payload_ids.map(materialLabel).join("、")+"。":"此段为空车行驶。")+taskGoal(current):current?taskGoal(current):ctx.slice?methodOf(ctx.single).title+"。"+ctx.slice.operations.map(o=>opLabel(o.op_id)).join(" → "):ctx.unit?"该片段覆盖 "+spanOf(ctx.steps)+"。"+t.description:parent?parent.inputs+" → "+parent.output+"。"+parent.acceptance:t.description;
+    const singleInfo=ctx.slice&&ctx.slice.class_id!=="mobile"?'<p class="oc-note">'+esc(({physical_pose_unbound:"此操作的物理位姿与执行器待绑定。",preparation_station_reference_only:"图中仅标准备工位参考点，操作器待绑定。",receipt_only:"计算使用前序观测回执。"}[ctx.slice.location.qualification]||"图中显示此调度片段的登记工位或操作端点。"))+'</p>':ctx.single?'<section class="oh-detail-block">'+stepDetail+'</section>':"";
+    const filters=[["oa-zoom",mapState.zoom,"放大操作位置"],["oa-zone",mapState.zone,"采集区边界"],["oa-track",mapState.track,"所选物料去向"],["oa-all",mapState.showAll,"全部物料起终点"]];
+    return taskPick+'<section class="oh-scene"><article class="oc-panel oh-map-panel"><div class="oc-topline">'+esc(title)+'</div><div class="oh-line"><h2>'+esc(name)+'</h2>'+(current&&c.generalTypes?categoryLink(current.category,current.id):ctx.slice&&c.generalTypes?generalTypeLinks(c.science.instances.filter(i=>i.slice_id===ctx.slice.id)):ctx.slice?jump("library",classAnchor(ctx.slice.class_id),className(ctx.slice.class_id)):active.executionTaxonomy?classLinks(ctx.steps):jump("library",t.type,typeFor(ctx.task).title))+'</div><p class="oh-purpose">'+esc(desc)+'</p>'+
+      (parent&&coverage().by_scientific_task[taskId]&&!ctx.single?scopeMenu(taskId):"")+'<div class="oh-map-frame">'+svg+overviewInset(ctx)+'</div><div class="oh-map-key">'+(ctx.fragments.some(x=>x.leg)?'<span><i class="oh-solid"></i>车体中心轨迹 · 三角指向车头</span>':"")+(ctx.fragments.some(x=>!x.leg)?'<span><i class="oh-dash"></i>物料流向 · 仅连接工位端点</span>':"")+(ctx.pins.some(x=>x.observation)?'<span>圆环为前序观测来源；此任务在分析器中运行。</span>':"")+'</div>'+motionControls(ctx)+'<ul class="oh-sites">'+legend+'</ul>'+
+      '<div class="oh-map-tools">'+selector+'<details><summary>地图图层</summary><div>'+filters.map(([id,on,text])=>'<label class="oa-check"><input type="checkbox" id="'+id+'" '+(on?"checked":"")+'>'+text+'</label>').join("")+'</div></details></div>'+singleInfo+
+      '<details class="oh-step-fold"><summary>'+esc(ctx.science&&!ctx.single?ctx.steps.length+" 个相关调度步骤":spanOf(ctx.steps))+' · 查看执行明细</summary>'+stepLinks(ctx.steps,"scene",ctx.single?.id)+'</details><div class="oc-buttons">'+(current?jump("tasks",current.id,"查看子任务与原子操作",taskId):"")+jump("steps",taskId,"查看实验编排")+(ctx.unit?jump("units",short(ctx.unit.unit_id),"查看采集片段"):"")+'</div></article>'+
+      (c.science?scienceRail("scene",taskId):taskRail("scene",ctx.task,g.phases))+'</section>'+materials;
+  }
+
+  function filterList() {
+    const rows=active.steps.filter(s=>(!group||s.group===group)&&(!query||[s.id,s.title,stepTitle(s),s.actor,pretty(s.actor),s.action].join(" ").toLowerCase().includes(query.toLowerCase())));
+    const host=document.querySelector("#step-list");
+    if(host)host.innerHTML=rows.length?rows.map(s=>'<button type="button" class="oc-row" data-step="'+esc(s.id)+'" aria-current="'+(selected===s.id)+'"><code>'+esc(s.id)+'</code><span>'+esc(stepTitle(s))+'</span></button>').join(""):'<p class="oc-empty">没有匹配步骤。</p>';
+    const count=document.querySelector("#step-count"); if(count)count.textContent=rows.length+" / "+active.steps.length;
+  }
+
+  function stepsView(rail="") {
+    const c=active,s=c.steps.find(x=>x.id===selected)||c.steps[0];
+    selected=s.id;
+    const g=c.groups.find(x=>x.id===s.group), unit=c.units.find(u=>u.steps.includes(s.id));
+    const idx=c.steps.indexOf(s);
+    const recovery=s.unknown==="HALT_AND_RECONCILE_LEDGER"?"停机并核对执行账本":"允许有界的重新观测";
+    const legacy='<aside class="oc-list"><div class="oc-filter"><div class="oc-head" style="margin:0"><label for="oc-query">执行步骤</label><span class="mono" id="step-count"></span></div>'+
+      '<input type="search" id="oc-query" placeholder="搜索步骤、动作或执行者" value="'+esc(query)+'"><select aria-label="按具身子任务筛选" id="oc-group"><option value="">全部子任务</option>'+
+      c.groups.map(x=>'<option '+(group===x.id?'selected':'')+' value="'+esc(x.id)+'">'+esc(x.id+" · "+x.title)+'</option>').join("")+'</select></div><div class="oc-scroll" id="step-list"></div></aside>';
+    return '<section class="oc-columns oh-plan">'+(rail||legacy)+
+      '<article class="oc-detail"><div class="oc-topline">'+esc(s.id)+' / '+esc(actionNames[s.action]||s.action)+'</div><h2>'+esc(stepTitle(s))+'</h2><dl class="oc-dl">'+
+      prop("执行者",esc(pretty(s.actor)))+prop("具身子任务",code(g.id)+" "+esc(g.title))+prop("任务来源",g.source.length?tags(g.source,"protocol"):esc(g.reason && g.reason!==g.title ? g.reason : "依据初始场景插入的物流任务"))+
+      prop("前序步骤",s.previous.length?tags(s.previous,"steps"):"实验初态")+prop("前置条件",words(s.conditions))+
+      prop("成功观测",words(s.success))+prop("未知结果",esc(recovery))+prop("采集单元",unit?jump("units",unit.id,unit.id+" · "+unit.title):"由仪器或分析回执衔接")+
+       '</dl>'+(rail?'<details><summary>同一子任务的执行步骤</summary>'+stepLinks(members(s.group),"steps",s.id)+'</details>':"")+operationDetail(s)+jsonView("动作参数",s.parameters)+'<div class="oc-buttons">'+(idx?jump("steps",c.steps[idx-1].id,"← 上一步"):"")+
+      (idx+1<c.steps.length?jump("steps",c.steps[idx+1].id,"下一步 →"):"")+'</div></article></section>';
+  }
+
+
+  function baselineMap(room,leg) {
+    const [x0,y0,x1,y1]=room.bounds;
+    const width=570, height=410, k=Math.min((width-38)/(x1-x0),(height-28)/(y1-y0));
+    const X=x=>(width-(x1-x0)*k)/2+(x-x0)*k,Y=y=>(height-(y1-y0)*k)/2+(y1-y)*k;
+    const rect=(b,cls)=>'<rect class="'+cls+'" rx="2" x="'+X(b[0])+'" y="'+Y(b[3])+'" width="'+((b[2]-b[0])*k)+'" height="'+((b[3]-b[1])*k)+'"/>';
+    const box=room.obstacles.map(o=>rect(o.box,"fixture")+(o.box[2]-o.box[0]>1.6?'<text x="'+X((o.box[0]+o.box[2])/2)+'" y="'+Y((o.box[1]+o.box[3])/2)+'" text-anchor="middle">'+esc(pretty(o.id))+'</text>':"")).join("");
+    const dots=room.docks.map(d=>'<circle class="'+(d.id===leg.end?"route-end":d.id===leg.start?"route-start":"dock")+'" cx="'+X(d.xy[0])+'" cy="'+Y(d.xy[1])+'" r="'+(d.id===leg.end||d.id===leg.start?7:4)+'"><title>'+esc(pretty(d.id))+'</title></circle>').join("");
+    const line=leg.xy.map(([x,y])=>X(x)+","+Y(y)).join(" ");
+    return '<svg class="oc-map" role="img" viewBox="0 0 '+width+' '+height+'" aria-label="'+esc("房间俯视图，"+pretty(leg.start)+"至"+pretty(leg.end))+'">'+
+      rect(room.bounds,"floor")+box+'<polyline class="route" points="'+line+'"/>'+dots+'</svg>';
+  }
+
+  function baselineScene() {
+    const r=active.room,l=r.legs.find(x=>x.id===selected)||r.legs[0];
+    selected=l.id;
+    const locations=r.inventory.map(i=>'<tr><td>'+esc(i.name)+'</td><td>'+code(i.support)+'</td><td>'+
+      (i.binding.startsWith("PROVISIONAL")?"规划槽位，待库存绑定":i.binding==="BOUND_SCENE_USD"?"已绑定场景":"已绑定库存快照")+'</td></tr>').join("");
+    return '<section class="oc-columns wide"><article class="oc-panel"><div class="oc-head"><h2>移动小车路线</h2><span class="mono">'+esc(r.distance.toFixed(2))+' m · '+r.legs.length+' 个航段</span></div>'+
+      baselineMap(r,l)+'<div class="oc-buttons">'+r.legs.map(x=>'<button class="oc-button" data-leg="'+esc(x.id)+'" aria-pressed="'+(l.id===x.id)+'">'+esc(x.id)+'</button>').join("")+'</div></article>'+
+      '<div class="oc-stack"><article class="oc-panel"><div class="oc-topline">'+esc(l.id)+'</div><h2>'+esc(pretty(l.start))+' → '+esc(pretty(l.end))+'</h2>'+
+      '<dl class="oc-dl">'+prop("航段长度",code(l.length.toFixed(2)+" m"))+prop("静态最小净距",code((l.clearance*100).toFixed(2)+" cm"))+
+      prop("图例","空心大圆为起点，实心圆为终点")+'</dl></article><article class="oc-panel"><h3>初始工站</h3><dl class="oc-dl">'+
+      r.robots.map(x=>prop(pretty(x.id),esc(pretty(x.dock)))).join("")+prop("参与仪器",r.instruments.map(x=>esc(x.name)).join(" · "))+'</dl></article></div></section>'+
+      '<section class="oc-panel"><div class="oc-head"><h2>物料初始位置</h2></div><div class="oc-wrap"><table class="oc-table"><thead><tr><th>物料或器皿</th><th>支撑面</th><th>绑定状态</th></tr></thead><tbody>'+locations+'</tbody></table></div></section>';
+  }
+
+  const motionName={arc_forward:"圆弧前进",arc_reverse:"圆弧倒行",start:"起始位姿",forward:"直行",reverse:"倒行",pivot:"原地转向"};
+  const bindings={ifi_function_slot_level:"已有 IFI 函数 · 孔位待绑定",ifi_function:"已有 IFI 状态接口",ifi_axis_only:"已有轴接口 · 滴定控制待绑定",
+    symbolic_method_adapter:"方法级接口待适配",required_adapter:"工站操作待绑定",registered_formula:"已登记计算公式"};
+  const short=id=>id.split("_",1)[0];
+  function opLabel(id) {
+    for(const g of Object.values(active.library)) if(Object.hasOwn(g.operations,id))return g.operations[id];
+    return id;
+  }
+  function categoryLabel(id){return active.library[id]?.name||id;}
+  function libraryView(){
+    const c=active, f=c.frames, categories=Object.entries(c.library);
+    const buttons=categories.map(([id,g])=>jump("library",id,g.name)).join("");
+    const [cat,g]=categories.find(([id])=>id===selected)||categories[0];
+    const ops=Object.entries(g.operations);
+    const groups=c.groups.map(st=>({st,steps:c.steps.filter(s=>s.group===st.id&&f[s.id].op_ids.some(id=>Object.hasOwn(g.operations,id)))})).filter(x=>x.steps.length);
+    return '<section class="oc-panel"><h2>从协议到可采集动作</h2><p class="oc-note">方案步骤说明实验目的。具身子任务安排由谁在哪里完成；执行步骤给出调用和成功观测。一个采集单元可覆盖多个执行步骤和原子操作。</p><div class="oc-buttons">'+buttons+'</div></section>'+
+      '<section class="oc-columns wide"><article class="oc-panel"><div class="oc-topline">操作类别</div><h2>'+esc(g.name)+'</h2><dl class="oc-dl">'+ops.map(([id,label])=>prop(label,code(id))).join("")+
+      '</dl></article><article class="oc-panel"><h2>使用这类操作的子任务</h2>'+groups.map(({st,steps})=>'<div class="oa-group"><h3>'+esc(st.id+" · "+st.title)+'</h3><div class="oc-buttons">'+steps.map(s=>jump("steps",s.id,s.id+" "+stepTitle(s))).join("")+'</div></div>').join("")+'</article></section>';
+  }
+  function operationDetail(s){
+    if(!active.library)return "";
+    const f=active.frames[s.id], r=f.recipe;
+    const ops=[...new Set(f.op_ids)].map(op=>esc(opLabel(op))).join(" · ");
+    const action=(call,i)=>'<li><strong>'+esc(opLabel(call.op))+'</strong> '+code(call.interface_function||call.op)+'<span class="oa-binding">'+esc(bindings[call.binding]||call.binding)+'</span><p>'+esc(pretty(call.actor))+' · '+esc(call.readback)+'</p><small>'+esc(Object.keys(call.arguments).length?JSON.stringify(call.arguments):"无额外计划参数")+'</small></li>';
+    let sequence="";
+    if(r){
+      for(let i=0;i<r.calls.length;){
+        const call=r.calls[i];
+        if(!call.loop){sequence+=action(call,i++);continue;}
+        let end=i+1;while(end<r.calls.length&&r.calls[end].loop===call.loop)end++;
+        const repeat=call.loop==="feedback"?"反馈循环，达到终点后退出":"按顺序循环 "+call.repeat+" 次";
+        sequence+='<li><strong>'+esc(repeat)+'</strong><ol>'+r.calls.slice(i,end).map(action).join("")+'</ol></li>';i=end;
+      }
+    }
+    const split=active.executionTaxonomy?'<section class="oa-section"><h3>'+esc(methodOf(s).title)+'</h3><p>'+esc(methodOf(s).description)+'</p><p class="oc-note">'+esc(methodOf(s).scope)+' · '+sourceLink("论文 §2.2",active.guide.method.url)+'</p>'+sliceList(s)+'</section>':"";
+    return split+'<section class="oa-section"><h3>'+esc(categoryLabel(f.category))+'</h3><p class="oc-note">'+ops+'</p><div class="oc-buttons">'+(active.generalTypes?classLinks([s]):jump("library",f.category,"查看类别库"))+jump("scene",s.id,"在路线图中定位 "+s.id)+'</div></section>'+
+      (r?'<section class="oa-section"><h3>调度调用顺序</h3><p class="oc-note">'+esc(r.program)+'</p><ol class="oa-calls">'+sequence+'</ol>'+
+      (Object.keys(r.expected_observations).length?'<p class="oc-note">回执需提供 '+esc(Object.entries(r.expected_observations).map(([k,v])=>k+" ("+v+")").join("、"))+'</p>':"")+'</section>':"");
+  }
+  const unitFor=id=>active.collection.units.find(u=>short(u.unit_id)===id);
+  function boxText(b){return b.slice(0,3).map(n=>n.toFixed(2)).join(", ")+" → "+b.slice(3).map(n=>n.toFixed(2)).join(", ")+" m";}
+  function cropDetail(u){
+    if(!active.collection)return "";
+    const c=active.collection, r=unitFor(u.id);
+    return '<section class="oa-section"><h3>局部采集与评测</h3><p>'+esc(r.categories.map(categoryLabel).join(" / "))+'</p><dl class="oc-dl">'+
+      prop("世界 XYZ 范围",code(boxText(r.bbox_world_m)))+prop("逐步子区域",r.covered_step_ids.map(id=>jump("scene",short(id),short(id))).join(" "))+
+      prop("采集动作分类",r.atomic_classification.map(a=>esc(categoryLabel(a.category))+" "+code(a.id)+(a.registry==="f3_v0"?" · F3":" · Step-3 扩展")).join("<br>"))+
+      prop("评测边界",esc(c.coordinate_policy.reset+"。"+c.coordinate_policy.evaluate+"。"))+'</dl><div class="oc-buttons">'+jump("scene",u.id,"查看单元覆盖区")+
+      '<button class="oc-button" data-export="'+esc(u.id)+'">下载单元采集区域 JSON</button></div><p class="oc-note">下载包含逐步和逐操作索引、必须保留的场景对象、进入与退出状态。局部场景仍待原生回放验证。</p></section>';
+  }
+  function bridgePanel(){
+    if(!active.collection)return "";
+    return '<section class="oc-panel"><h2>仪器与分析桥接</h2><p class="oc-note">仪器步骤可单独核对程序及读数，分析步骤读取前序回执。两类桥接均保留在整条执行链中。</p><div class="oc-buttons">'+
+      active.collection.bridges.map(b=>jump("scene",short(b.step_id),short(b.step_id)+" · "+(b.kind==="instrument_receipt"?"仪器工作区":"分析回执"))).join("")+'</div></section>';
+  }
+  function downloadUnit(id){
+    const c=active.collection,u=unitFor(id);
+    if(!u)return;
+    const subset=c.subtasks.filter(g=>g.step_ids.some(s=>u.covered_step_ids.includes(s)));
+    const bridgeIds=new Set(u.bridge_steps);
+    const documentData={schema:"ominilab.step3.collection-region-export/1",collection_sha256:c.collection_sha256,plan_sha256:c.plan_sha256,
+      scene_sha256:c.scene_sha256,formal_credit:c.formal_credit,native_dispatch_status:c.native_dispatch_status,coordinate_policy:c.coordinate_policy,
+      unit:u,subtasks:subset,regions:u.covered_step_ids.map(k=>c.regions[k]),bridges:c.bridges.filter(b=>bridgeIds.has(b.step_id))};
+    downloadFile(id+"-collection-region.json",new Blob([JSON.stringify(documentData,null,2)],{type:"application/json"}));
+  }
+  function downloadFile(name,blob){
+    const url=URL.createObjectURL(blob),link=document.createElement("a");
+    link.href=url;link.download=name;link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
+  }
+  const mapState={key:"",wp:0,item:"",zone:false,showAll:false,zoom:false,track:false};
+  function nextStop(step,index){
+    for(const s of active.steps.slice(active.steps.indexOf(step)+1)){
+      const m=active.frames[s.id].materials[index];
+      if(m.before.key!==m.after.key || m.before.xyz_m.join()!==m.after.xyz_m.join())return {s,v:m.after};
+    }
+    return null;
+  }
+  const anchorNote=v=>v.binding==="carrier_base_xy_tray_pose_unbound"?"底盘投影，托盘高度待绑定":
+    v.binding==="station_proxy_exact_port_unbound"?"工站参考点，端口待绑定":v.binding.startsWith("PROVISIONAL")?"规划槽位，待库存绑定":"计划场景坐标";
+  function place(v){return v?esc(pretty(v.key))+"<br><small>"+esc(v.xyz_m.map(x=>x.toFixed(2)).join(", ")+" m · "+anchorNote(v))+"</small>":"—";}
+  function sceneGraphic(step,unit,leg,ctx=null){
+    const c=active,r=c.room,f=c.frames[step.id],[x0,y0,x1,y1]=r.bounds,W=800,H=592,k=Math.min((W-88)/(x1-x0),(H-64)/(y1-y0));
+    const X=x=>(W-(x1-x0)*k)/2+(x-x0)*k,Y=y=>(H-(y1-y0)*k)/2+(y1-y)*k;
+    const rect=(b,cls)=>'<rect class="'+cls+'" x="'+X(b[0])+'" y="'+Y(b[3])+'" width="'+((b[2]-b[0])*k)+'" height="'+((b[3]-b[1])*k)+'"/>';
+    const corners=b=>[b[0],b[1],b[3],b[4]];
+    const route=(l,cls)=>'<polyline class="'+cls+'" points="'+(l.trace||l.waypoints.map(p=>p.xy_m)).map(p=>X(p[0])+","+Y(p[1])).join(" ")+'"/>';
+    const dot=(v,cls,radius)=>'<circle class="'+cls+'" cx="'+X(v[0])+'" cy="'+Y(v[1])+'" r="'+radius+'"/>';
+    const line=(a,b,cls)=>'<line class="'+cls+'" x1="'+X(a[0])+'" y1="'+Y(a[1])+'" x2="'+X(b[0])+'" y2="'+Y(b[1])+'"/>';
+    const label=(q,dx,dy,txt)=>'<text class="oa-label" x="'+(X(q[0])+dx)+'" y="'+(Y(q[1])+dy)+'">'+esc(txt)+'</text>';
+    const workbox=unit?.bbox_world_m||ctx?.extent||c.collection.regions[f.step_id]?.world_aabb_m;
+    let view=[0,0,W,H];
+    if(mapState.zoom&&workbox){
+      const w=Math.max(130,(workbox[3]-workbox[0])*k+55), h=Math.max(100,(workbox[4]-workbox[1])*k+55);
+      const scale=Math.min(1,Math.max(w/W,h/H));
+      const cx=X((workbox[0]+workbox[3])/2),cy=Y((workbox[1]+workbox[4])/2);
+      view=[Math.max(0,Math.min(W-W*scale,cx-W*scale/2)),Math.max(0,Math.min(H-H*scale,cy-H*scale/2)),W*scale,H*scale];
+    }
+    const svg=['<svg class="oc-map" viewBox="'+view.join(" ")+'" role="img" aria-label="实验室俯视图，'+esc(ctx&&!ctx.single?active.guide.tasks[ctx.task].title:step.id+" "+stepTitle(step))+'">',rect(r.bounds,"floor")];
+    const symbolScale=view[2]/W;
+    const sceneText=(xy,caption,offset=0)=>'<g transform="translate('+X(xy[0])+' '+Y(xy[1])+') scale('+symbolScale+')"><text class="oh-room-label" text-anchor="middle" y="'+offset+'">'+esc(caption)+'</text></g>';
+    for(const o of r.obstacles){
+      svg.push(rect(o.box,"fixture"));
+      if(o.box[2]-o.box[0]>1.65&&symbolScale>.6)svg.push(sceneText([(o.box[0]+o.box[2])/2,(o.box[1]+o.box[3])/2],pretty(o.id)));
+    }
+    if(ctx){
+      const owners=new Set(ctx.steps.flatMap(s=>[c.frames[s.id].actor,c.frames[s.id].origin?.owner,c.frames[s.id].target?.owner]));
+      for(const d of r.stations||[]){
+        const [sx,sy]=d.size.map(m=>m*k);
+        svg.push('<g transform="translate('+X(d.xyz[0])+' '+Y(d.xyz[1])+') rotate('+(-d.yaw)+')"><rect class="oh-instrument '+(owners.has(d.id)?"used":"")+'" x="'+(-sx/2)+'" y="'+(-sy/2)+'" width="'+sx+'" height="'+sy+'" rx="1"><title>'+esc(d.name)+'</title></rect></g>');
+        if(symbolScale<.6)svg.push(sceneText(d.xyz,d.name,Math.max(sx,sy)/(2*symbolScale)+12));
+      }
+    }
+    if(!ctx||ctx.fragments.some(p=>p.leg))for(const l of r.legs)svg.push(route(l,"oa-context"));
+    if(mapState.zone){
+      const ids=ctx?ctx.steps.map(s=>c.frames[s.id].step_id):unit?unit.covered_step_ids:[f.step_id];
+      for(const id of ids){
+        const z=c.collection.regions[id];
+        if(!z)continue;
+        const boxes=z.swept_segments_m.length?z.swept_segments_m:[z.world_aabb_m];
+        for(const b of new Map(boxes.map(b=>[b.join(","),b])).values())svg.push(rect(corners(b),"oa-zone"));
+      }
+    }
+    for(const d of r.docks)svg.push(dot(d.xy,"dock",3));
+    const playback=ctx&&chosenLeg(ctx);
+    if(playback)svg.push(chassisLayer(playback,X,Y,k));
+    if(ctx)svg.push(drawTaskOverlay(ctx,X,Y,route,line,view[2]/W));
+    if(playback)svg.push(chassisGlyph(playback,X,Y,k));
+    if(leg&&!playback&&(!ctx||ctx.single)){
+      if(!ctx)svg.push(route(leg,"route"));
+      leg.waypoints.forEach((q,i)=>{
+        const x=X(q.xy_m[0]),y=Y(q.xy_m[1]);
+        svg.push('<g class="oa-heading" transform="translate('+x+' '+y+') rotate('+(-q.yaw_deg)+')"><path d="M -5 -3 L 6 0 L -5 3 Z"><title>'+esc("W"+i+" "+motionName[q.motion]+" "+q.yaw_deg+"°")+'</title></path></g>');
+      });
+      const q=leg.waypoints[mapState.wp]||leg.waypoints[0],x=X(q.xy_m[0]),y=Y(q.xy_m[1]);
+      svg.push('<g class="oa-car" transform="translate('+x+' '+y+') rotate('+(-q.yaw_deg)+')"><rect x="-10" y="-7" width="20" height="14" rx="3"/><path d="M 4 -4 L 12 0 L 4 4 Z"/></g>',label(q.xy_m,15,-10,"W"+mapState.wp));
+    }else if(!ctx&&f.target){
+      if(f.origin)svg.push(line(f.origin.xyz_m,f.target.xyz_m,"oa-transfer"),dot(f.origin.xyz_m,"route-start",7));
+      svg.push(dot(f.target.xyz_m,"route-end",7),label(f.target.xyz_m,10,-9,step.id));
+    }else if(!ctx){
+      const refs=Object.values(step.parameters.input_observation_refs||{}).map(key=>c.frames[short(key.split(".")[0])]?.target).filter(Boolean);
+      for(const v of refs)svg.push(dot(v.xyz_m,"oa-observation",7));
+    }
+    const index=c.room.inventory.findIndex(m=>m.id===mapState.item);
+    if(index>=0&&(!ctx||mapState.track)){
+      const finalStep=ctx?.steps.at(-1)||step;
+      const m=c.frames[finalStep.id].materials[index],first=c.frames[c.steps[0].id].materials[index].before,last=c.frames[c.steps.at(-1).id].materials[index].after;
+      const layers=[[first,"起","oa-initial",15,-24],[last,"终","oa-final",15,28],[m.after,ctx&&!ctx.single?"本段后":"此步后","oa-current",-75,-10]];
+      const upcoming=nextStop(finalStep,index);
+      if(upcoming)layers.push([upcoming.v,"下站","oa-next",-72,26]);
+      for(const [v,txt,cls,dx,dy] of layers){
+        const x=X(v.xyz_m[0]),y=Y(v.xyz_m[1]);
+        svg.push(dot(v.xyz_m,cls,txt==="起"?11:txt==="终"?8:4),'<line class="oa-leader" x1="'+x+'" y1="'+y+'" x2="'+(x+dx*.9)+'" y2="'+(y+dy*.9)+'"/>',label(v.xyz_m,dx,dy,txt+" M"+(index+1)));
+      }
+    }
+    if(mapState.showAll){
+      const first=c.frames[c.steps[0].id],last=c.frames[c.steps.at(-1).id];
+      const pins=new Map();
+      r.inventory.forEach((item,i)=>{
+        for(const [label,loc] of [["起",first.materials[i].before],["终",last.materials[i].after]]){
+          const key=loc.xyz_m.slice(0,2).join();
+          if(!pins.has(key))pins.set(key,{xy:loc.xyz_m,labels:[]});
+          pins.get(key).labels.push("M"+(i+1)+label);
+        }
+      });
+      const occupied=[];
+      for(const pin of [...pins.values()].sort((a,b)=>Y(a.xy[1])-Y(b.xy[1]))){
+        const x=X(pin.xy[0]),y=Y(pin.xy[1]),left=x>W*.60;
+        const tx=left?x-25:x+25;
+        let ty=Math.max(24,y-14);
+        while(occupied.some(v=>Math.abs(tx-v[0])<130&&Math.abs(ty-v[1])<18))ty+=18;
+        occupied.push([tx,ty]);svg.push(dot(pin.xy,"oa-initial",4),'<line class="oa-leader" x1="'+x+'" y1="'+y+'" x2="'+tx+'" y2="'+ty+'"/>',
+          '<text class="oa-label" x="'+tx+'" y="'+ty+'" text-anchor="'+(left?"end":"start")+'">'+esc(pin.labels.join(" / "))+'</text>');
+      }
+    }
+    svg.push('<text x="9" y="18">+Y ↑　+X →</text></svg>');
+    return svg.join("");
+  }
+  function sceneView(){
+    if(!active.collection)return baselineScene();
+    const c=active, r=c.room;
+    const ctx=c.guide?sceneSelection():null;
+    const u=unitFor(selected);
+    const step=ctx?.steps[0]||c.steps.find(s=>s.id===(u?short(u.covered_step_ids[0]):selected)||c.frames[s.id].leg_id===selected)||c.steps[0];
+    const f=c.frames[step.id],leg=r.legs.find(l=>l.id===f.leg_id),idx=c.steps.indexOf(step),z=c.collection.regions[f.step_id];
+    if(mapState.key!==c.id+"/"+selected+"/"+routeScope()){
+      mapState.key=c.id+"/"+selected+"/"+routeScope();mapState.wp=0;driving.index=0;driving.leg="";
+      if(ctx){mapState.zone=Boolean(u);mapState.zoom=Boolean(ctx.pins.length)&&!ctx.fragments.some(p=>p.leg);}
+    }
+    if(!r.inventory.some(i=>i.id===mapState.item))mapState.item=f.item_id||r.inventory.at(-1).id;
+    const itemIndex=r.inventory.findIndex(i=>i.id===mapState.item),item=r.inventory[itemIndex];
+    const initial=c.frames[c.steps[0].id].materials[itemIndex].before, final=c.frames[c.steps.at(-1).id].materials[itemIndex].after;
+    const opts=c.steps.map(s=>'<option value="'+esc(s.id)+'" '+(s===step?"selected":"")+'>'+esc(s.id+" · "+stepTitle(s))+'</option>').join("");
+    const matOps=r.inventory.map((m,i)=>'<option value="'+esc(m.id)+'" '+(m===item?'selected':'')+'>'+esc("M"+(i+1)+" · "+m.name)+'</option>').join("");
+    const endStep=ctx?.steps.at(-1)||step, span=ctx&&!ctx.single;
+    const model=[["初始",initial],[span?"本段开始":"此步前",f.materials[itemIndex].before],[span?"本段结束":"此步后",c.frames[endStep.id].materials[itemIndex].after],["全程终点",final]];
+    const upcoming=nextStop(endStep,itemIndex);
+    if(upcoming)model.splice(3,0,["下一站 · "+upcoming.s.id,upcoming.v]);
+    const stops=c.steps.filter(s=>{const m=c.frames[s.id].materials[itemIndex];return m.before.key!==m.after.key||m.before.xyz_m.join()!==m.after.xyz_m.join();});
+    let detail;
+    if(leg){
+      const q=leg.waypoints[mapState.wp],rows=leg.waypoints.map((w,i)=>'<tr '+(i===mapState.wp?'aria-current="true"':'')+'><td><button class="oc-button" data-waypoint="'+i+'">W'+i+'</button></td><td>'+esc(motionName[w.motion])+'</td><td>'+esc(w.xy_m.map(n=>n.toFixed(2)).join(", "))+'</td><td>'+w.yaw_deg.toFixed(1)+'°</td><td>'+(w.bearing_deg===null?"—":w.bearing_deg.toFixed(1)+"°")+'</td></tr>').join("");
+      detail='<div class="oc-topline">'+esc(leg.id)+'</div><h3>'+esc(pretty(leg.start)+" → "+pretty(leg.end))+'</h3><p class="oc-note">'+leg.length_m.toFixed(2)+' m · 最小净距 '+(100*leg.clearance_m).toFixed(2)+' cm · W'+mapState.wp+' '+esc(motionName[q.motion])+
+        '</p><div class="oc-wrap oa-waypoints"><table class="oc-table"><thead><tr><th>航点</th><th>动作</th><th>XY (m)</th><th>车头</th><th>行进</th></tr></thead><tbody>'+rows+'</tbody></table></div>';
+    }else detail='<h3>'+esc(f.liquid_transfer?"液体移送":f.target?"本步操作位置":"计算步骤 · 无物理位置")+'</h3>'+(f.target?'<dl class="oc-dl">'+prop("起点",place(f.origin))+prop("目标",place(f.target))+'</dl><p class="oc-note">虚线连接操作端点。机械臂的连续轨迹仍需运动规划验证。</p>':'<p class="oc-note">图中圆环标出前序仪器观测的来源。此步在分析器中运行。</p>');
+    const materials='<section class="oc-panel"><div class="oc-head"><h2>物料的初始位置、当前位置与去向</h2></div><label class="oa-controls" for="oa-item">地图标注物料<select id="oa-item">'+matOps+'</select></label><div class="oa-positions">'+model.map(([k,v])=>'<div><strong>'+esc(k)+'</strong><p>'+place(v)+'</p></div>').join("")+'</div><p class="oc-note">'+r.inventory.map((v,i)=>esc("M"+(i+1)+" "+v.name)).join(" · ")+'</p><p class="oc-note">从下列步骤可逐站追踪所选物料；容器位置和液体移送分别显示。</p><div class="oc-buttons">'+stops.map(s=>jump("scene",s.id,s.id+" "+pretty(c.frames[s.id].materials[itemIndex].after.key))).join("")+'</div></section>';
+    if(ctx)return sceneWorkspace(ctx,sceneGraphic(step,u,leg,ctx),detail,materials);
+    return '<section class="oc-panel oa-controls"><label for="oa-step">路线图中的执行步骤</label><select id="oa-step">'+opts+'</select><div class="oc-buttons">'+
+      (idx?jump("scene",c.steps[idx-1].id,"← 上一步"):"")+(idx+1<c.steps.length?jump("scene",c.steps[idx+1].id,"下一步 →"):"")+jump("steps",step.id,"查看调度 "+step.id)+'</div></section>'+
+      '<section class="oc-columns wide"><article class="oc-panel"><div class="oc-head"><div><div class="oc-topline">'+esc(u?short(u.unit_id)+" · 单元覆盖区":step.id+" · "+categoryLabel(f.category))+'</div><h2>'+esc(stepTitle(step))+'</h2></div></div>'+
+      sceneGraphic(step,u,leg)+'<p class="oc-note">灰线为全程路线，箭头为车头，虚线为操作端点连线。正东为 0°，逆时针为正；倒行时车头与行进方向相反。</p>'+
+      '<label class="oa-check"><input type="checkbox" id="oa-zone" '+(mapState.zone?"checked":"")+'>显示'+(u?"单元":"本步")+'采集区</label> <label class="oa-check"><input type="checkbox" id="oa-all" '+(mapState.showAll?"checked":"")+'>标注全部物料的起点与终点</label> '+(z||u?'<label class="oa-check"><input type="checkbox" id="oa-zoom" '+(mapState.zoom?"checked":"")+'>放大作业区</label>':"")+'<div class="oc-buttons">'+r.legs.map(l=>'<button class="oc-button" data-leg="'+esc(l.id)+'" aria-pressed="'+(leg===l)+'">'+esc(l.id)+'</button>').join("")+'</div><details><summary>在图上查看全部 '+c.steps.length+' 个步骤</summary><div class="oa-strip">'+c.steps.map(s=>'<a class="oc-button" aria-current="'+(s===step?'step':'false')+'" href="'+esc(target('scene',s.id))+'" title="'+esc(stepTitle(s))+'">'+esc(s.id)+'</a>').join('')+'</div></details></article>'+
+      '<div class="oc-stack"><article class="oc-panel">'+detail+'</article><article class="oc-panel"><h3>作业区域</h3><p class="oc-note">'+esc(u?boxText(u.bbox_world_m):z?boxText(z.world_aabb_m):"计算步骤只核对输入观测")+'</p>'+
+      (u?'<div class="oc-buttons">'+u.covered_step_ids.map(id=>jump("scene",short(id),short(id))).join("")+'</div>':"")+'</article></div></section>'+materials;
+  }
+
+  function stateFacts(spec,other,u){
+    const physical=active.collection.units.find(x=>short(x.unit_id)===u.id),robot=spec.robots[u.actor];
+    const rows=[];
+    if(robot?.kind==="mobile")rows.push("小车在"+placeName(robot.at_dock)+"，托盘上有 "+robot.tray_items.length+" 项物料。");
+    if(u.steps.some(id=>active.steps.find(s=>s.id===id).action.startsWith("cabinet_"))){
+      for(const key of Object.keys(active.room.fixtures)){
+        if(u.steps.some(id=>active.steps.find(s=>s.id===id).parameters.cabinet_id===key))
+          rows.push(placeName(key)+(spec.doors[key]==="closed"?"已关闭。":"已打开。"));
+      }
+    }
+    const places=new Map();
+    for(const id of physical.retain_item_ids){
+      const loc=spec.object_locations[id];
+      if(!loc||loc===other.object_locations[id])continue;
+      const item=active.room.inventory.find(v=>v.id===id);
+      if(!places.has(loc))places.set(loc,[]);
+      places.get(loc).push((item?.name||id).split(" (")[0]);
+    }
+    for(const [key,items] of places)rows.push(items.join("、")+"在"+placeName(key)+"。");
+    if(!rows.length)rows.push(pretty(u.actor)+"处于计划给定的工作位。");
+    return '<ul>'+rows.map(s=>'<li>'+esc(s)+'</li>').join("")+'</ul>';
+  }
+  function captureView(){
+    if(!active.guide||!active.collection)return unitsView();
+    const c=active,guide=c.guide,u=c.units.find(x=>x.id===selected)||c.units.find(x=>x.id===guide.unitExample);
+    selected=u.id;
+    const spec=unitFor(u.id),steps=c.steps.filter(s=>u.steps.includes(s.id));
+    const tasks=[...new Set(steps.map(s=>s.group))];
+    const others=c.units.filter(v=>v.id!==u.id&&v.steps.some(id=>tasks.includes(c.steps.find(s=>s.id===id).group)));
+    const title=u.title.split(/[：:]/).at(-1).trim();
+    return '<section class="oc-panel oh-explain"><h2>采集单元是什么？</h2><p>它是可以单独设置起点、录制并回放评测的一段机器人操作。采集时可以只加载这一段所需的工位、机器人和物料，用结束状态判断是否完成。</p><p class="oc-note">本页列出计划中的采集片段。实际录制进度由采集系统回传。</p></section>'+
+      '<section class="oc-columns oh-plan"><aside class="oc-list"><header class="oc-filter"><h3>计划中的 '+c.units.length+' 个片段</h3></header><div class="oc-scroll">'+
+      c.units.map(x=>'<button class="oc-row" data-unit="'+x.id+'" aria-current="'+(u===x)+'">'+code(x.id)+'<span>'+esc(x.title.split(/[：:]/).at(-1).trim())+'</span></button>').join("")+'</div></aside>'+
+      '<article class="oc-detail"><div class="oc-topline">'+esc(u.id+" · "+spanOf(steps))+'</div><h2>'+esc(title)+'</h2><div class="oc-buttons">'+tasks.map(id=>jump("steps",id,guide.tasks[id].title)).join("")+jump("scene",u.id,"查看这段的采集范围")+'</div>'+
+      '<div class="oh-capture"><section><h3>开始时</h3>'+stateFacts(spec.entry_state_spec,spec.exit_state_spec,u)+'</section><section><h3>在这段中记录</h3>'+stepLinks(steps,"steps")+'</section><section><h3>完成时检查</h3>'+stateFacts(spec.exit_state_spec,spec.entry_state_spec,u)+'</section></div>'+
+      (others.length?'<p class="oc-note">同一实验子任务还有其他独立采集的片段。</p><div class="oc-buttons">'+others.map(x=>jump("units",x.id,x.id+" "+x.title.split(/[：:]/).at(-1).trim())).join("")+'</div>':"")+
+      '<details><summary>采集技术参数与下载</summary>'+cropDetail(u)+'<dl class="oc-dl">'+prop("前一片段",u.before?jump("units",u.before,u.before):"实验初态")+prop("中间桥接",u.bridge.length?tags(u.bridge,"steps"):"直接衔接")+prop("位姿容差",code(u.tolerance.translation_m+" m / "+u.tolerance.rotation_deg+"°"))+prop("入口与出口摘要",code(u.entry)+" → "+code(u.exit))+'</dl></details></article></section>'+bridgePanel();
+  }
+
+  function unitsView() {
+    const c=active,u=c.units.find(x=>x.id===selected)||c.units[0];
+    selected=u.id;
+    return '<section class="oc-columns"><aside class="oc-list"><div class="oc-filter"><h3>有序采集单元</h3></div><div class="oc-scroll">'+
+      c.units.map(x=>'<button class="oc-row" data-unit="'+esc(x.id)+'" aria-current="'+(u===x)+'"><code>'+esc(x.id)+'</code><span>'+esc(x.title)+'</span></button>').join("")+'</div></aside>'+
+      '<article class="oc-detail"><div class="oc-topline">'+esc(u.id)+'</div><h2>'+esc(u.title)+'</h2><dl class="oc-dl">'+
+      prop("执行者",esc(pretty(u.actor)))+prop("覆盖步骤",tags(u.steps,"steps"))+prop("前一单元",u.before?jump("units",u.before,u.before):"实验初态")+
+      prop("中间桥接",u.bridge.length?tags(u.bridge,"steps"):"直接衔接")+prop("位姿容差",code(u.tolerance.translation_m+" m / "+u.tolerance.rotation_deg+"°"))+
+      prop("入口 → 出口",code(u.entry)+" → "+code(u.exit))+prop("原子动作",u.operations.map(x=>code(x)).join(" · "))+'</dl>'+cropDetail(u)+
+      '<p class="oc-note">状态摘要用于核对计划边界。实际采集进度以执行平台的 episode 回执为准。</p></article></section>'+bridgePanel();
+  }
+
+  function calculatorData(name) {
+    const step=active.steps.find(s=>s.action==="analysis_evaluate_readout" &&
+      s.parameters.formula_id==="citric_acid_triprotic_ta_g_L");
+    if(!step)return null;
+    const p=step.parameters, rows=active.runs[name].rows;
+    function observation(ref) {
+      const [id,field]=ref.split(".");
+      const row=rows.find(r=>r.kind==="planned" && r.step===id.split("_")[0] && r.status==="OK");
+      return row && row.observations[field] ? row.observations[field].value : null;
+    }
+    const refs=p.input_observation_refs;
+    return {params:p,sample:observation(refs.sample),water:observation(refs.water),
+      endpoint:observation(refs.endpoint),titrant:observation(refs.titrant)};
+  }
+
+  function calculator(name) {
+    const c=calculatorData(name);
+    if(!c || c.sample===null || c.water===null || c.endpoint===null || c.titrant===null)return "";
+    return '<details class="oc-calc"><summary>用自定义滴定体积试算</summary><form id="readout-form"><label for="titrant-volume">滴定剂体积（mL）</label>'+
+      '<div class="oc-buttons"><input type="number" step="any" min="0" inputmode="decimal" id="titrant-volume" value="'+esc(c.titrant)+'">'+
+      '<button type="submit" class="oc-button">计算酸度</button></div><output aria-live="polite" id="calc-output"></output></form>'+
+      '<p class="oc-note">沿用所选演练的样品体积、加水量和终点 pH。试算结果仅在当前页面显示。</p></details>';
+  }
+
+  function compute(event) {
+    if(event.target.id!=="readout-form")return;
+    event.preventDefault();
+    const c=calculatorData(selected), input=document.querySelector("#titrant-volume"), out=document.querySelector("#calc-output");
+    if(input.value===""){out.textContent="待观测 · 请输入滴定剂体积。";return;}
+    const v=input.valueAsNumber;
+    if(!c||!Number.isFinite(v)||v<=0){out.textContent="体积须为大于零的有限数值。";return;}
+    const k=c.params.constants, b=c.params.acceptance_bounds;
+    const ta=v*k.concentration.value*k.molar_mass.value/(k.equivalents.value*c.sample);
+    const within=(x,range)=>x>=range.min&&x<=range.max;
+    const ok=Number.isFinite(ta)&&within(ta,b.TA_g_L)&&within(c.endpoint,b.endpoint)&&within(c.water/c.sample,b.water_to_sample);
+    out.textContent=(Number.isFinite(ta)?ta.toFixed(4)+" g/L":"超出数值范围")+" · "+(ok?"满足单次验收区间":"超出单次验收区间");
+  }
+
+  function receiptView() {
+    const c=active,name=Object.hasOwn(c.runs,selected)?selected:"nominal",r=c.runs[name];
+    selected=name;
+    const measured=r.rows.flatMap(row=>Object.entries(row.computed).map(([key,q])=>({key,q,step:row.step})));
+    const last=r.rows[r.rows.length-1];
+    const explain=name==="unknown"?"结果未知的滴定动作已停止，账本核对请求 "+r.ledger+" 条。":
+      name==="missing"?"仪器体积观测缺失，分析步骤等待该观测。":"回执来自符号后端，仪器输入使用独立的演练观测数据。";
+    return '<section class="oc-panel"><div class="oc-head"><h2>符号运行回执</h2>'+statePill(r.status)+'</div><div class="oc-run" aria-label="查看演练场景">'+
+      Object.keys(c.runs).map(k=>'<button class="oc-button" aria-pressed="'+(k===name)+'" data-run="'+esc(k)+'">'+esc(scenarios[k]||k)+'</button>').join("")+'</div>'+
+      '<div class="oc-pair"><strong>'+r.rows.length+'</strong><span>次动作尝试</span>'+measured.map(x=>'<strong>'+Number(x.q.value.toFixed(4))+'</strong><span>'+esc(x.q.unit+" · "+x.key)+'</span>').join("")+'</div>'+
+      '<p class="oc-note">'+esc(explain)+' 最后一步 '+code(last.step)+'。正式计分 '+c.credit+'。</p>'+calculator(name)+
+      '<details><summary>查看全部尝试与观测</summary><div class="oc-wrap"><table class="oc-table"><thead><tr><th>尝试</th><th>步骤</th><th>结果</th><th>观测与计算</th></tr></thead><tbody>'+
+      r.rows.map(x=>'<tr><td>'+x.attempt+'</td><td>'+jump("steps",x.step,x.step)+'</td><td>'+statePill(x.status)+'</td><td>'+
+        props({...x.observations,...x.computed})+(x.error?" · "+code(x.error):"")+'</td></tr>').join("")+'</tbody></table></div></details>'+
+      '<p class="oc-note">计划版本 '+code(c.plan)+' · '+esc(c.backend)+'</p></section>';
+  }
+
+  const domains = {F:"实验基本操作与计量", C:"化学", M:"材料", B:"生物", X:"综合与自主实验"};
+  const views = {protocol:"实验方案", scene:"场景与路线", steps:"执行编排", hierarchy:"任务层级", tasks:"本实验执行子任务", atoms:"本实验原子操作"};
+  const pioneerScenes = {
+    iodine_clock:{image:"assets/vanguard/iodine_clock/v1_floor_occupancy_l1.png", caption:"碘钟反应 · L1 工站占据图"},
+    solgel:{image:"assets/vanguard/solgel/solgel_overview_top.jpg", caption:"溶胶–凝胶 · L3 工站俯视图"}
+  };
+  const scopes = {JUICE_STANDARD_PLAN:"按参考实验标准编排",HANDOFF_PLAN:"v2 场景交接",UNBOUND_SOURCE:"场景待绑定",SCENE_SUPPORT_INSERTION:"插入的场景移动",METHOD_DESIGN:"方法编排",PIONEER_METHOD_DESIGN:"先锋方法编排",SOURCE_METHOD:"来源有序方法",SUPPORT_PLAN:"场景支持",RECORD_REVIEW:"原始记录复核",MODEL_ONLY:"仿真模型动作",PINNED_PLAN:"先锋调度表",MODEL_BATCH:"虚拟工站批次",SCRIPT_REFINEMENT:"仿真脚本",CONDITIONAL_WORKCELL:"条件工位配方",INSTRUMENT_MODEL:"仪器模型调用"};
+  const argNames = {device_asset_id:"设备资产",device_prim:"设备实例",labware:"器皿绑定",sample_container:"样品容器",load_instance_id:"装样实例",input_observation_refs:"前序实例观测",unresolved_step1_observations:"待绑定的原始观测",material_bindings:"物料与容器",instrument_functions:"已登记的仪器功能",station:"工位",source_station:"来源工位",station_requirement:"工位要求",source_segments:"关联输入片段",source_segment:"来源片段",method_target:"科学目标",required_observations:"所需观测",route_requirement:"路线要求",proposed_legs:"拟用航段",actor_id:"执行者",device_roles:"来源设备",source_formula:"来源公式",formula_id:"版本化公式",source_observation_refs:"输入观测引用",commands:"仪器调用",requested_function:"请求功能",function_binding:"接口绑定",upstream_scientific_tasks:"上游观测",op:"功能 ID",model_channels:"模型状态字段",when:"执行条件",obj:"对象",object:"对象",spot:"放置位",src:"来源",dst:"去向",missing_observation:"缺少观测时",sample:"试样",source_detail:"来源说明",alternative_types:"候选操作分支",legacy_instance_id:"原方法设计实例"};
+  const portHref = (...parts)=>"#"+["portfolio",...parts].filter(Boolean).map(encodeURIComponent).join("/");
+  const anchor = (href,label,cls="",current=false)=>'<a class="'+esc(cls)+'" href="'+esc(href)+'"'+(current?' aria-current="page"':'')+'>'+esc(label)+'</a>';
+  const portfolioLink = (id,node,label)=>anchor(portHref(id,node),label,"oc-anchor");
+  const routeLink = (id,owner,row)=>portHref(id,owner,row);
+  const displayVal = v=>Array.isArray(v)?v.map(displayVal).join("、"):v&&typeof v==="object"?JSON.stringify(v):String(v??"");
+  const uniq = items=>[...new Set(items.filter(Boolean))];
+  const catalog = {domain:"",category:"",level:"",refs:false,room:"",tag:"",term:"",page:0};
+  const pageSize=12;
+  let portfolioStandardFilter="", portfolioExecClassFilter="", portfolioOrderQuery="", lastPortfolioExp="";
+  const ROOM_NAMES = {
+    alab_phosphate:"A-Lab 磷酸盐合成实验室", legacy_l0:"智能化学机器人平台", legacy_l1:"有机合成实验室",
+    legacy_l2:"分析测试中心与称量间", legacy_l3:"电化学与能源材料实验室", rebuilt_analytical_chem:"分析化学实验室",
+    rebuilt_balance:"天平室", rebuilt_bio_assay:"生物检测实验室", rebuilt_bio_cell_culture:"细胞培养室",
+    rebuilt_bio_molecular:"分子生物学与显微实验室", rebuilt_materials_thermal:"热分析实验室", rebuilt_moisture:"水分与干燥实验室"
+  };
+  const roomDisplayName = id => (rooms1?.[id]?.name) || ROOM_NAMES[id] || id || "";
+  function sortedExperimentIds(){
+    const ids=Object.keys(portfolio.entries).filter(id=>id!=="P");
+    if(portfolio.catalog.method_tree)ids.sort((a,b)=>(portfolio.catalog.classes[a]?.method?.no||"~").localeCompare(portfolio.catalog.classes[b]?.method?.no||"~"));
+    return ids;
+  }
+  const LIBS={science:"科学子任务库",exec:"执行子任务库",skills:"组合技能库",atoms:"原子操作库"};
+  const KLASS={E:"具身操作",I:"仪器调用",A:"观测、计算与分析"}, KSHORT={E:"具身",I:"仪器",A:"分析"};
+  const libHref=(kind,item)=>portHref("libraries",kind,item);
+  const expNo=id=>portfolio.catalog.classes[id]?.method?.no||id;
+  const expHref=(id,sid)=>portHref(id,sid);
+  function catalogTabs(current){
+    return '<nav class="oc-nav olib-nav" aria-label="实验任务库">'+anchor(portHref(),"实验清单","",!current)+
+      (portfolio.execution_readiness?anchor(portHref("readiness"),"执行就绪","",current==="readiness"):'')+
+      Object.entries(LIBS).map(([k,v])=>anchor(libHref(k),v,"",current===k)).join("")+(portfolio.libraries?.safety?anchor(libHref("safety"),"安全体系","",current==="safety"):'')+'</nav>';
+  }
+  let libIdx;
+  function libIndex(){
+    if(libIdx)return libIdx;
+    const L=portfolio.libraries,sci={},ex={},sk={},at={},sciExec={};
+    for(const k in L.science)sci[k]=[];
+    for(const k in L.exec)ex[k]={n:0,exps:new Set(),rows:[]};
+    for(const [id,e] of Object.entries(portfolio.entries)){
+      const owner=new Map((e.science||[]).map(s=>[s.id,s]));
+      for(const s of e.science||[])if(sci[s.type])sci[s.type].push({exp:id,name:e.title,sid:s.id,title:s.title,step:s});
+      for(const r of e.method_plan?.instances||[]){
+        const x=ex[r.exec];if(!x)continue;
+        x.n++;x.exps.add(id);if(x.rows.length<300&&r.ref)x.rows.push({exp:id,name:e.title,row:r});
+        const s=owner.get(r.owner);if(s?.type){const m=sciExec[s.type]??={};m[r.exec]=(m[r.exec]||0)+1;}
+      }
+    }
+    for(const [k,v] of Object.entries(L.exec))for(const s of v.skills)(sk[s]??={by:new Set()}).by.add(k);
+    for(const [k,v] of Object.entries(L.skills))for(const a of [...v.recipe,...(v.planning||[])])(at[a]??={by:new Set()}).by.add(k);
+    libIdx={sci,ex,sk,at,sciExec};return libIdx;
+  }
+  // ---- v4 libraries: five layers (experiment → science → execution → skill → atom) and a safety model on the execution layer ----
+  const CSHORT={collision:"碰撞",pose:"ΔP",tilt:"θdev",pour:"θlim",force:"Fpeak",thermal:"温度",seal:"密封",sterile:"无菌"};
+  const BASIS_SHORT={safelab:"SafeLab",dwyer:"Dwyer 规格模式",ltlf:"LTLf",who:"WHO LBM4",gb19489:"GB 19489",moe:"教育部安全规范",ghs:"GHS（GB 30000）",waste:"HJ 2025 / GB 18597",iso10218:"ISO 10218",prudent:"Prudent Practices"};
+  const SAFE=()=>portfolio.libraries.safety;
+  const cChip=(id,phase)=>{const c=SAFE().constraints[id];return '<span class="lt-c" title="'+esc((c?.name||id)+(phase?" · "+phase:"")+"："+(c?.rule||""))+'">'+esc(CSHORT[id]||c?.name||id)+'</span>';};
+  const tChip=id=>{const t=SAFE().temporal[id];return '<span class="lt-t" title="'+esc(t?t.name+"："+t.rule:id)+'">'+esc(id)+'</span>';};
+  const bChip=id=>{const b=SAFE().bio[id];return '<span class="lt-b" title="'+esc(b?b.name+"："+b.rule:id)+'">'+esc(id)+'</span>';};
+  const riskBadge=r=>r?'<em class="lt-risk lt-risk-'+({"高":"hi","中":"mid","低":"lo"}[r]||"lo")+'">'+esc(r)+'风险</em>':'';
+  const basisRef=id=>{const b=SAFE().basis.find(v=>v.id===id);return b?(b.url?anchor(b.url,BASIS_SHORT[id]||id):esc(BASIS_SHORT[id]||id)):esc(id);};
+  function safetyBadges(sf){
+    if(!sf)return "";
+    return riskBadge(sf.risk)+uniq(sf.constraints.map(c=>c.id)).map(id=>cChip(id)).join("")+(sf.bio?.length?'<span class="lt-b" title="'+esc(sf.bio.map(id=>id+" "+(SAFE().bio[id]?.name||"")).join("、"))+'">生物安全</span>':'');
+  }
+  function execSafety(sf){
+    if(!sf)return "";
+    const H=SAFE().hazards,byPhase=new Map();
+    for(const c of sf.constraints){if(!byPhase.has(c.phase))byPhase.set(c.phase,[]);byPhase.get(c.phase).push(c.id);}
+    const row=(label,html)=>html?'<dt>'+esc(label)+'</dt><dd>'+html+'</dd>':'';
+    return '<div class="lt-safety"><h4>安全要求 '+riskBadge(sf.risk)+'</h4><dl>'+
+      row("按阶段生效的物理约束",[...byPhase].map(([ph,ids])=>'<span class="lt-phase"><b>'+esc(ph)+'</b>'+ids.map(id=>cChip(id,ph)+esc(SAFE().constraints[id]?.name||id)).join("　")+'</span>').join(""))+
+      row("危害",sf.hazards.map(h=>esc(H[h]?.name||h)).join("、"))+
+      row("执行前",sf.pre.map(esc).join("；"))+row("执行中",sf.during.map(esc).join("；"))+row("执行后",sf.post.map(esc).join("；"))+
+      row("时序规则",sf.temporal.map(id=>'<span class="lt-rule">'+tChip(id)+esc(SAFE().temporal[id]?.name||"")+'</span>').join(""))+
+      row("生物安全",sf.bio.map(id=>'<span class="lt-rule">'+bChip(id)+esc(SAFE().bio[id]?.name||"")+'</span>').join(""))+
+      '</dl><p class="op-note">'+anchor(libHref("safety"),"安全体系说明 ›")+'</p></div>';
+  }
+  const skillSafety=ids=>(ids||[]).map(id=>'<span class="lt-rule">'+cChip(id)+esc(SAFE().constraints[id]?.name||id)+'</span>').join("");
+  function samplingBlock(s){
+    if(!s)return "";
+    return '<div class="lt-sampling"><h4>蒙特卡洛抓取采样结果</h4><p>'+s.accepted+' 个抓取构型通过 PhysX 悬停与搬运审核，覆盖 '+s.categories.length+' 类器皿（'+esc(s.categories.join("、"))+'）。计划中 '+s.plan_rows+' 个具身步骤、'+s.experiments+' 项实验夹持这些器皿，可直接调用采样结果。</p>'+
+      '<table class="oc-table lt-table"><thead><tr><th>器皿资产</th><th>通过审核的构型</th></tr></thead><tbody>'+s.assets.map(a=>'<tr><td>'+esc(a.name)+' <code>'+esc(a.id)+'</code></td><td>'+a.poses+'</td></tr>').join("")+'</tbody></table>'+
+      '<p>'+anchor(s.page,"查看抓取采样页面 ›")+'</p></div>';
+  }
+  function libGroups(kind){
+    const L=portfolio.libraries,stage=id=>L.stages.find(s=>s.id===id)?.name||id;
+    if(kind==="science")return (L.science_groups||[]).map(g=>({actor:g.stage,head:stage(g.stage)+" · "+g.name,name:g.name,items:g.keys}));
+    if(kind==="exec")return (L.exec_groups||[]).map(g=>({actor:g.klass,head:KSHORT[g.klass]+" · "+g.name,name:g.name,items:g.keys}));
+    if(kind==="skills")return (L.skill_groups||[]).map(g=>({actor:g.family,head:KSHORT[g.family]+" · "+g.name,name:g.name,items:g.keys}));
+    return (L.atom_groups||[]).flatMap(f=>f.groups.map(g=>({actor:f.family,head:f.name.replace(/原子操作$/,"")+" · "+g.name,name:g.name,items:g.keys})));
+  }
+  function libCoverage(kind){
+    const L=portfolio.libraries,x=libIndex(),E=Object.entries(portfolio.entries);
+    if(kind==="science"){
+      let steps=0,typed=0;const exps=new Set();
+      for(const [id,e] of E)for(const s of e.science||[]){steps++;if(L.science[s.type]){typed++;exps.add(id);}}
+      return Object.keys(L.science).length+' 类科学子任务覆盖 '+exps.size+' / '+E.length+' 项实验的 '+typed+' / '+steps+' 个科学步骤'+(steps>typed?'，'+(steps-typed)+' 个步骤待归类。':'，没有未归类的步骤。');
+    }
+    if(kind==="exec"){
+      let rows=0,typed=0;const exps=new Set();
+      for(const [id,e] of E)for(const r of e.method_plan?.instances||[]){rows++;if(L.exec[r.exec]){typed++;exps.add(id);}}
+      const unused=Object.keys(L.exec).filter(k=>!x.ex[k].n);
+      return Object.keys(L.exec).length+' 类执行子任务覆盖 '+exps.size+' 项实验的 '+typed+' / '+rows+' 个计划实例'+(rows>typed?'，'+(rows-typed)+' 个实例待归类':'，没有未归类的实例')+'。每类都给出按阶段生效的安全约束'+(unused.length?'；'+unused.join("、")+' 暂无实例':'')+'。';
+    }
+    if(kind==="skills"){
+      const execs=Object.values(L.exec),ok=execs.filter(d=>d.skills.length&&d.skills.every(k=>L.skills[k])).length;
+      const unused=Object.keys(L.skills).filter(k=>!x.sk[k]);
+      return Object.keys(L.skills).length+' 项组合技能实现全部 '+ok+' / '+execs.length+' 类执行子任务'+(unused.length?'；'+unused.length+' 项技能暂未被引用（'+unused.join("、")+'）':'')+'。';
+    }
+    const refs=new Set(Object.values(L.skills).flatMap(s=>[...s.recipe,...(s.planning||[])]));
+    const missing=[...refs].filter(a=>!L.atoms[a]),unused=Object.keys(L.atoms).filter(a=>!refs.has(a));
+    return Object.keys(L.atoms).length+' 项原子操作，组合技能引用的 '+refs.size+' 项'+(missing.length?'中缺 '+missing.join("、"):'全部在库中')+(unused.length?'；'+unused.length+' 项供规划或 Agent 直接调用（'+unused.join("、")+'）':'')+'。';
+  }
+  function libLeaf(kind,k){
+    const L=portfolio.libraries,x=libIndex();
+    if(kind==="science"){const u=x.sci[k];return '<code>'+esc(k)+'</code><span class="lt-name">'+esc(L.science[k].name)+'</span><small>'+new Set(u.map(v=>v.exp)).size+' 项实验</small>';}
+    if(kind==="exec"){const d=L.exec[k];return '<code>'+esc(k)+'</code><span class="lt-name">'+esc(d.name)+'</span><span class="lt-badges">'+safetyBadges(d.safety)+'</span><small>'+x.ex[k].exps.size+' 项实验</small>';}
+    if(kind==="skills"){const d=L.skills[k];return '<span class="lt-name">'+esc(d.name)+'<code class="olib-key">'+esc(k)+'</code></span><span class="lt-badges">'+(d.safety||[]).map(id=>cChip(id)).join("")+'</span><small>'+(x.sk[k]?.by.size||0)+' 类子任务</small>';}
+    const d=L.atoms[k],st=d.status&&d.status!=="已实现"?'<em class="olib-status '+(d.status==="待实现"?"olib-st-todo":"olib-st-sim")+'" title="'+esc(d.status)+'">'+esc(d.status==="待实现"?"待实现":"仿真")+'</em>':'';
+    return '<span class="lt-name">'+esc(d.name)+'<code class="olib-key">'+esc(k)+'</code>'+st+(d.sampling?'<em class="lt-sample">已采样 '+d.sampling.accepted+'</em>':'')+'</span><small>'+(x.at[k]?.by.size||0)+' 项技能</small>';
+  }
+  function libBody(kind,k){
+    const L=portfolio.libraries,x=libIndex(),more='<p class="lt-more">'+anchor(libHref(kind,k),"打开详情页 ›")+'</p>';
+    if(kind==="science"){
+      const d=L.science[k],uses=x.sci[k],byExp=new Map();
+      for(const u of uses){if(!byExp.has(u.exp))byExp.set(u.exp,[]);byExp.get(u.exp).push(u);}
+      const ex=Object.entries(x.sciExec[k]||{}).sort((a,b)=>b[1]-a[1]).slice(0,8);
+      return '<p>'+esc(d.scope)+'</p>'+(ex.length?'<p class="lt-line"><b>常用执行子任务</b>'+ex.map(([c,n])=>anchor(libHref("exec",c),c+" "+L.exec[c].name)+'<small> ×'+n+'</small>').join("　")+'</p>':'')+
+        '<p class="lt-line"><b>使用它的实验</b>'+byExp.size+' 项 · '+uses.length+' 个步骤</p><ol class="lt-exps">'+
+        [...byExp].sort((a,b)=>expNo(a[0]).localeCompare(expNo(b[0]))).map(([id,us])=>'<li><a href="'+esc(expHref(id,us[0].sid))+'"><code>'+esc(expNo(id))+'</code><span>'+esc(us[0].name)+'</span></a><small>'+esc(us.slice(0,3).map(u=>u.title).join("；")+(us.length>3?" 等 "+us.length+" 步":""))+'</small></li>').join("")+'</ol>'+more;
+    }
+    if(kind==="exec"){
+      const d=L.exec[k],u=x.ex[k];
+      return '<dl class="oc-dl">'+prop("进入条件",esc(d.entry))+prop("完成条件",esc(d.goal))+prop("使用情况",esc(u.n+" 个计划实例 · "+u.exps.size+" 项实验"))+'</dl><h4>组合技能与原子操作</h4>'+execRecipe(k)+execSafety(d.safety)+more;
+    }
+    if(kind==="skills"){
+      const d=L.skills[k],by=[...(x.sk[k]?.by||[])];
+      return '<dl class="oc-dl">'+prop("目标",esc(d.goal))+(d.planning?prop("抓取前规划",atomChain(d.planning)):'')+prop(d.alternative?"按器具选择原子操作":"原子操作序列",atomChain(d.recipe,d.alternative?" 或 ":" → "))+
+        (d.safety?.length?prop("保证的物理约束",skillSafety(d.safety)):'')+prop("用于执行子任务",by.map(c=>anchor(libHref("exec",c),c+" "+L.exec[c].name)).join("、")||"—")+'</dl>'+more;
+    }
+    const d=L.atoms[k],by=[...(x.at[k]?.by||[])];
+    return '<dl class="oc-dl">'+prop("操作说明",esc(d.impl))+prop("执行接口",esc(d.interface))+(d.status?prop("实现状态",esc(d.status)):'')+(d.safety?prop("安全机制",esc(d.safety)):'')+prop("参数",esc(d.params.join("、")))+
+      (d.source_ref?prop("代码出处",esc(d.source_ref)):'')+prop("用于组合技能",by.map(c=>anchor(libHref("skills",c),L.skills[c].name)).join("、")||"—")+'</dl>'+samplingBlock(d.sampling)+more;
+  }
+  // Library overview as a tree: top level (stage, executor class or atom family) → group → entry; entries expand in place.
+  function libTree(kind){
+    const L=portfolio.libraries;
+    const tops=kind==="science"?L.stages.map(s=>({name:s.id+" "+s.name,groups:L.science_groups.filter(g=>g.stage===s.id)})):
+      kind==="exec"?L.klass.map(c=>({name:c.id+" "+c.name,groups:L.exec_groups.filter(g=>g.klass===c.id)})):
+      kind==="skills"?L.klass.map(c=>({name:c.name+"技能",groups:L.skill_groups.filter(g=>g.family===c.id)})):
+      L.atom_groups.map(f=>({name:f.name,groups:f.groups}));
+    const label=k=>(kind==="science"?L.science:kind==="exec"?L.exec:kind==="skills"?L.skills:L.atoms)[k];
+    const pre=t=>'<span class="op-dir-pre" aria-hidden="true">'+t+'</span>';
+    const sp="   ",bar="│  ";
+    const list=tops.filter(t=>t.groups.length);
+    return list.map((t,ti)=>{
+      const lastT=ti===list.length-1,c1=lastT?sp:bar,n=t.groups.reduce((a,g)=>a+g.keys.length,0);
+      return '<div class="lt-topwrap"><div class="lt-top">'+pre(lastT?"└─ ":"├─ ")+'<strong>'+esc(t.name)+'</strong><small>'+t.groups.length+' 组 · '+n+' 项</small></div>'+
+        t.groups.map((g,gi)=>{
+          const lastG=gi===t.groups.length-1,c2=c1+(lastG?sp:bar);
+          return '<div class="lt-groupwrap"><div class="lt-group">'+pre(c1+(lastG?"└─ ":"├─ "))+'<span>'+esc(g.name)+'</span><small>'+g.keys.length+' 项</small></div>'+
+            g.keys.map((k,ki)=>{
+              const d=label(k),q=(k+" "+d.name+" "+g.name+" "+t.name+" "+(d.status||"")+" "+(d.scope||d.goal||"")).toLowerCase();
+              return '<details class="lt-leaf" data-lt="'+esc(kind+":"+k)+'" data-q="'+esc(q)+'" data-status="'+esc(d.status||"")+'"><summary>'+pre(c2+(ki===g.keys.length-1?"└─ ":"├─ "))+libLeaf(kind,k)+'</summary><div class="lt-body"></div></details>';
+            }).join("")+'</div>';
+        }).join("")+'</div>';
+    }).join("");
+  }
+  // The five layers, shown on every library page.
+  function systemStrip(kind){
+    const L=portfolio.libraries,S=L.safety;
+    const n={exp:Object.keys(portfolio.entries).length,science:Object.keys(L.science).length,exec:Object.keys(L.exec).length,skills:Object.keys(L.skills).length,atoms:Object.keys(L.atoms).length};
+    const step=(k,label,count,unit,href)=>'<a class="ls-step'+(k===kind?' ls-on':'')+'" href="'+esc(href)+'"'+(k===kind?' aria-current="page"':'')+'><small>'+label+'</small><strong>'+count+'</strong><em>'+unit+'</em></a>';
+    const role={science:"研究者在规程中写下的步骤：有输入、产物与完成条件。上接实验，下由执行子任务完成。",exec:"以可观测完成状态为界的执行单元：具身操作由机器人完成，仪器调用与观测分析由 Agent 完成。每类带按阶段生效的安全约束。",skills:"由两项以上原子操作组成的动作模板，每项注明它保证的物理约束。上接执行子任务，下调原子操作。",atoms:"最底层的一次调用：cuRobo 机械臂操作、移动底盘操作与 Agent 调用；灵巧手抓取先接蒙特卡洛采样结果。",safety:"约束、时序规则与生物安全要求挂在执行子任务上，由组合技能与原子操作在执行时保证，用 SSR 统一评价。"}[kind]||"";
+    return '<div class="ls-strip"><nav aria-label="五层任务体系">'+step("exp","实验",n.exp,"项",portHref())+'<i>→</i>'+step("science","科学子任务",n.science,"类",libHref("science"))+'<i>→</i>'+step("exec","执行子任务",n.exec,"类",libHref("exec"))+'<i>→</i>'+
+      step("skills","组合技能",n.skills,"项",libHref("skills"))+'<i>→</i>'+step("atoms","原子操作",n.atoms,"项",libHref("atoms"))+'<i class="ls-sep"></i>'+
+      step("safety","安全体系",Object.keys(S.constraints).length+" / "+Object.keys(S.temporal).length+" / "+Object.keys(S.bio).length,"约束 / 时序 / 生物",libHref("safety"))+'</nav>'+(role?'<p>'+esc(role)+'</p>':'')+'</div>';
+  }
+  function renderSafety(){
+    const L=portfolio.libraries,S=L.safety,sc=portfolio.safety_checks||{rules:[]};
+    const execWith=pred=>Object.entries(L.exec).filter(([,d])=>d.safety&&pred(d.safety)).map(([k])=>k);
+    const codes=list=>list.length?'<span class="ls-codes">'+list.map(k=>anchor(libHref("exec",k),k)).join(" ")+'</span>':'—';
+    const hazN=h=>Object.values(portfolio.entries).filter(e=>e.safety?.hazards?.includes(h)).length;
+    const result=id=>{
+      const r=sc.rules.find(v=>v.id===id);if(!r)return '—';
+      if(r.check==="runtime")return '<span class="ls-run">运行时监测</span><small>适用 '+r.applicable+' 项实验</small>';
+      const failed=r.failed||[];
+      return '<span class="'+(failed.length?'ls-fail':'ls-pass')+'">编排检查 '+r.passed+' / '+r.applicable+'</span>'+(r.note?'<small>'+esc(r.note)+'</small>':'')+
+        (failed.length?'<small>待补：'+failed.map(id=>anchor(portHref(id),expNo(id))).join(" ")+'</small>':'');
+    };
+    const table=(head,rows)=>'<div class="oc-wrap"><table class="oc-table ls-table"><thead><tr>'+head.map(h=>'<th>'+esc(h)+'</th>').join("")+'</tr></thead><tbody>'+rows.join("")+'</tbody></table></div>';
+    const constraints=table(["约束","度量","作用域","规则","来源","使用它的执行子任务"],Object.entries(S.constraints).map(([id,c])=>'<tr><td>'+cChip(id)+'<strong>'+esc(c.name)+'</strong></td><td><code>'+esc(c.metric)+'</code></td><td>'+esc(c.domain)+'</td><td>'+esc(c.rule)+'</td><td>'+basisRef(c.basis)+'</td><td>'+codes(execWith(s=>s.constraints.some(v=>v.id===id)))+'</td></tr>'));
+    const temporal=table(["规则","模式","公式（LTLf）","要求","来源","检查结果","执行子任务"],Object.entries(S.temporal).map(([id,t])=>'<tr><td>'+tChip(id)+'<strong>'+esc(t.name)+'</strong></td><td>'+esc(t.pattern)+'</td><td><code>'+esc(t.formula)+'</code></td><td>'+esc(t.rule)+'</td><td>'+basisRef(t.basis)+'</td><td class="ls-result">'+result(id)+'</td><td>'+codes(execWith(s=>s.temporal.includes(id)))+'</td></tr>'));
+    const bio=table(["控制","要求","来源","执行子任务"],Object.entries(S.bio).map(([id,b])=>'<tr><td>'+bChip(id)+'<strong>'+esc(b.name)+'</strong></td><td>'+esc(b.rule)+'</td><td>'+basisRef(b.basis)+'</td><td>'+codes(execWith(s=>s.bio.includes(id)))+'</td></tr>'));
+    const hazards=table(["危害类别","典型来源","分类依据","涉及实验"],Object.entries(S.hazards).map(([id,h])=>'<tr><td><strong>'+esc(h.name)+'</strong></td><td>'+esc(h.note)+'</td><td>'+basisRef(h.basis)+'</td><td>'+hazN(id)+' 项</td></tr>'));
+    const risk=["高","中","低"].map(r=>[r,execWith(s=>s.risk===r)]);
+    const t06=sc.rules.find(r=>r.id==="T06");
+    const finding=t06?.failed?.length?'<p class="or-why ls-finding"><b>检查发现</b>'+t06.failed.length+' 项生物实验的废物步骤没有写明灭活方式（高压蒸汽灭菌或含氯消毒剂），违反 T06：'+t06.failed.map(id=>anchor(portHref(id),expNo(id))).join(" ")+'。需要在方案卡中补写灭活步骤。</p>':'';
+    main.innerHTML='<header class="ol-library-title"><h1>安全体系</h1><p>'+Object.keys(S.constraints).length+' 项物理约束 · '+Object.keys(S.temporal).length+' 条时序规则 · '+Object.keys(S.bio).length+' 项生物安全控制 · '+Object.keys(S.hazards).length+' 类危害</p></header>'+catalogTabs("safety")+systemStrip("safety")+
+      '<section class="oc-panel ls-intro"><h2>以 SafeLab 为基础</h2><p>本体系沿用 '+basisRef("safelab")+' 的做法：安全约束按任务阶段生效（如倾倒阶段限制倾倒角，搬运阶段限制持液倾角），一次执行只有到达完成状态且每个阶段都没有违反约束，才计为安全成功（SSR）。在此基础上补充三部分：</p><ol>'+
+        '<li><b>时序安全</b>：用 Dwyer 规格模式（先后、禁止、响应、限界）写出步骤之间必须满足的先后关系，在有限长的实验计划上按 LTLf 解释。能从计划静态判定的规则在编排时检查，其余在执行时监测。</li>'+
+        '<li><b>生物安全</b>：按 WHO《实验室生物安全手册》第 4 版与 GB 19489 设 '+Object.keys(S.bio).length+' 项控制，挂在无菌操作、离心、废物灭活等执行子任务上。</li>'+
+        '<li><b>危害识别与废物分流</b>：按 GHS 识别实验中的化学危害；废物按 HJ 2025 与 GB 18597 分成 11 类废物流，各自作为执行子任务（E40–E50）。</li></ol>'+
+        '<p class="op-note">'+esc(S.metric)+'</p><p class="ls-risk">执行子任务风险分级　'+risk.map(([r,l])=>riskBadge(r)+' '+l.length+' 类').join("　")+'</p></section>'+finding+
+      '<section class="oc-panel ls-sec"><h2>物理约束 <small>SafeLab 约束与扩展，按阶段作用于执行子任务</small></h2>'+constraints+'</section>'+
+      '<section class="oc-panel ls-sec"><h2>时序规则 <small>'+esc(Object.entries(S.dwyer).map(([k,v])=>v).join("；"))+'</small></h2>'+temporal+'</section>'+
+      '<section class="oc-panel ls-sec"><h2>生物安全控制</h2>'+bio+'</section>'+
+      '<section class="oc-panel ls-sec"><h2>危害类别 <small>按实验文本与执行子任务识别，同一实验可有多类</small></h2>'+hazards+'</section>'+
+      '<section class="oc-panel ls-sec"><h2>依据</h2><ul class="ls-basis">'+S.basis.map(b=>'<li><strong>'+(b.url?anchor(b.url,b.name):esc(b.name))+'</strong><small>'+esc(b.use)+'</small></li>').join("")+'</ul></section>';
+    lastScope="libraries/safety";tab="portfolio";focusTaskAfterRender=null;
+    document.title="安全体系 · 实验任务库 · OminiLab";main.setAttribute("aria-busy","false");window.scrollTo(0,0);
+  }
+  function libLabel(kind,k){const L=portfolio.libraries;return (kind==="science"?L.science:kind==="exec"?L.exec:kind==="skills"?L.skills:L.atoms)[k].name;}
+  function libUse(kind,k){
+    const x=libIndex();
+    if(kind==="science")return new Set(x.sci[k].map(u=>u.exp)).size+" 项实验 · "+x.sci[k].length+" 个步骤";
+    if(kind==="exec")return x.ex[k].exps.size+" 项实验 · "+x.ex[k].n+" 个计划实例";
+    return kind==="skills"?(x.sk[k]?.by.size||0)+" 类执行子任务引用":(x.at[k]?.by.size||0)+" 项组合技能引用";
+  }
+  const atomChain=(keys,separator=" → ")=>keys.map(k=>anchor(libHref("atoms",k),portfolio.libraries.atoms[k].name)).join(separator);
+  function execRecipe(codeId){
+    const d=portfolio.libraries.exec[codeId];if(!d)return "";
+    return '<ol class="op-skills">'+d.skills.map(k=>{const s=portfolio.libraries.skills[k];return '<li><strong>'+anchor(libHref("skills",k),s.name)+'</strong><small>'+atomChain(s.recipe,s.alternative?" 或 ":" → ")+'</small></li>';}).join("")+'</ol>'+
+      (d.alt?'<p class="op-note">按操作对象选用其中一项技能。</p>':'');
+  }
+  const execChip=k=>{const d=portfolio.libraries?.exec[k];return d?'<span class="op-chip op-k'+d.klass+'">'+esc(k+" "+d.name)+'</span>':'';};
+  const sciChip=s=>s?.type?'<span class="op-chip op-ksci">'+esc(s.type+" "+(s.type_name||portfolio.libraries.science[s.type]?.name||""))+'</span>':'';
+  function libDetail(kind,k,showInstances=true){
+    const L=portfolio.libraries,x=libIndex();
+    if(kind==="science"){
+      const d=L.science[k],uses=x.sci[k],ex=Object.entries(x.sciExec[k]||{}).sort((a,b)=>b[1]-a[1]).slice(0,10);
+      const sample=uses.find(u=>/^[CFM]/.test(u.exp)&&u.step.inputs&&u.step.output&&u.step.accept);
+      const example=sample?'<h3>实验记录示例</h3><p>'+anchor(expHref(sample.exp,sample.sid),sample.name+" · "+sample.title)+'</p><dl class="oc-dl">'+
+        prop("输入",esc(displayVal(sample.step.inputs)))+prop("产物或数据",esc(displayVal(sample.step.output)))+prop("完成条件",esc(sample.step.accept))+'</dl>':'';
+      return '<small class="op-overline">科学子任务 · '+code(k)+' · '+esc((L.stages.find(s=>s.id===d.stage)?.name||"")+(d.group?" / "+d.group:""))+'</small><h2>'+esc(d.name)+'</h2><p>'+esc(d.scope)+'</p><dl class="oc-dl">'+
+        prop("使用情况",esc(uses.length+" 个实验步骤 · "+new Set(uses.map(u=>u.exp)).size+" 项实验"))+
+        (ex.length?prop("常用执行子任务",ex.map(([c,n])=>anchor(libHref("exec",c),c+" "+L.exec[c].name)+' ×'+n).join("　")):'')+'</dl>'+
+        example+'<details class="op-support"><summary>查看全部实验步骤（'+uses.length+'）</summary><ol class="olib-instances">'+uses.map(u=>'<li>'+anchor(expHref(u.exp,u.sid),u.title)+'<small>'+esc(expNo(u.exp)+" · "+u.name)+'</small></li>').join("")+'</ol></details>';
+    }
+    if(kind==="exec"){
+      const d=L.exec[k],u=x.ex[k];
+      return '<small class="op-overline">执行子任务 · '+code(k)+' · '+esc(KLASS[d.klass])+'</small><h2>'+esc(d.name)+'</h2><dl class="oc-dl">'+prop("进入条件",esc(d.entry))+prop("完成条件",esc(d.goal))+
+        (d.ref?prop("参照任务",esc(d.ref)):'')+prop("使用情况",esc(u.n+" 个计划实例 · "+u.exps.size+" 项实验"))+'</dl><h3>组合技能与原子操作</h3>'+execRecipe(k)+execSafety(d.safety)+
+        (showInstances?'<details class="op-support"><summary>查看实例（'+u.rows.length+' 项）</summary><ol class="olib-instances">'+u.rows.map(v=>'<li>'+anchor(portHref(v.exp,v.row.owner,v.row.id),v.row.title)+'<small>'+esc(expNo(v.exp)+" · "+v.name)+'</small></li>').join("")+'</ol></details>':'');
+    }
+    if(kind==="skills"){
+      const d=L.skills[k],by=[...(x.sk[k]?.by||[])];
+      return '<small class="op-overline">组合技能 · '+code(k)+' · '+esc(KLASS[d.family])+'</small><h2>'+esc(d.name)+'</h2><dl class="oc-dl">'+prop("目标",esc(d.goal))+(d.source_ref?prop("项目源码依据",esc(d.source_ref)):"")+(d.planning?prop("灵巧手选配规划",atomChain(d.planning)+"。在接近前检查候选构型的可达性、碰撞及接触条件。"):"")+prop(d.alternative?"按器具选择原子操作":"原子操作序列",atomChain(d.recipe,d.alternative?" 或 ":" → "))+
+        (d.safety?.length?prop("保证的物理约束",skillSafety(d.safety)):"")+prop("用于执行子任务",by.map(c=>anchor(libHref("exec",c),c+" "+L.exec[c].name)).join("、")||"—")+prop("使用情况",esc(libUse("skills",k)))+'</dl>';
+    }
+    const d=L.atoms[k],by=[...(x.at[k]?.by||[])];
+    return '<small class="op-overline">原子操作 · '+code(k)+' · '+esc((L.atom_groups?.find(f=>f.groups.some(g=>g.keys.includes(k)))?.name||KLASS[d.family])+" / "+d.group)+'</small><h2>'+esc(d.name)+'</h2><dl class="oc-dl">'+prop("操作说明",esc(d.impl))+prop("设计执行接口",esc(d.interface))+(d.status?prop("实现状态",esc(d.status)):"")+(d.safety?prop("安全机制",esc(d.safety)):"")+(d.source_ref?prop("项目源码依据",esc(d.source_ref)):"")+prop("参数",esc(d.params.join("、")))+
+      prop("用于组合技能",by.map(c=>anchor(libHref("skills",c),L.skills[c].name)).join("、")||"—")+prop("使用情况",esc(libUse("atoms",k)))+'</dl>'+samplingBlock(d.sampling)+
+      (d.family==="E"?'<p class="op-note">'+esc(L.notes.atoms)+'</p>':'');
+  }
+  // One overview row: code (science and execution sub-tasks), name, implementation status (embodied atoms) and use count.
+  function libRow(kind,k){
+    const x=libIndex(),L=portfolio.libraries;
+    const use=kind==="science"?new Set(x.sci[k].map(u=>u.exp)).size+" 项实验":kind==="exec"?x.ex[k].exps.size+" 项实验":
+      kind==="skills"?(x.sk[k]?.by.size||0)+" 类子任务":(x.at[k]?.by.size||0)+" 项技能";
+    const status=kind==="atoms"&&L.atoms[k].family==="E"?L.atoms[k].status:"";
+    const st=status&&status!=="已实现"?'<em class="olib-status '+(status==="待实现"?"olib-st-todo":"olib-st-sim")+'" title="'+esc(status)+'">'+esc(status==="待实现"?"待实现":"仿真")+'</em>':'';
+    const coded=kind==="science"||kind==="exec";
+    return '<a href="'+esc(libHref(kind,k))+'">'+(coded?'<code>'+esc(k)+'</code>':'')+'<span>'+esc(libLabel(kind,k))+(coded?'':'<code class="olib-key">'+esc(k)+'</code>')+st+'</span><small>'+esc(use)+'</small></a>';
+  }
+  const libraryFilters={};
+  function renderLib(kind,item,groupMember){
+    kind=({types:"exec",operations:"atoms"})[kind]||kind;
+    if(kind==="safety"&&portfolio.libraries?.safety)return renderSafety();
+    if(!Object.hasOwn(LIBS,kind))kind="science";
+    const L=portfolio.libraries,groups=libGroups(kind),all=groups.flatMap(g=>g.items);
+    const grouped=item==="group"&&groups.find(g=>g.items.includes(groupMember));
+    const sel=grouped?groupMember:all.includes(item)?item:null;
+    const filter=libraryFilters[kind]??={q:"",group:"",status:""};
+    if(grouped){filter.group=grouped.head;filter.q="";filter.status="";}
+    if(sel&&item===sel){
+      const group=groups.find(g=>g.items.includes(sel));
+      if(filter.group&&filter.group!==group.head)filter.group="";
+      if(kind==="atoms"&&filter.status&&(L.atoms[sel]?.status||"")!==filter.status)filter.status="";
+      if(!(sel+" "+libLabel(kind,sel)).toLowerCase().includes(filter.q.trim().toLowerCase()))filter.q="";
+    }
+    const by=f=>L.klass.map(c=>KSHORT[c.id]+" "+Object.values(f).filter(v=>(v.klass||v.family)===c.id).length).join(" / ");
+    const atomStats=kind==="atoms"?(()=>{const eAtoms=Object.values(L.atoms).filter(a=>a.family==="E");const cnt=s=>eAtoms.filter(a=>a.status===s).length;return " · 具身实现：已实现 "+cnt("已实现")+" / 仿真待实物 "+cnt("仿真已实现，实物待接入")+" / 待实现 "+cnt("待实现");})():"";
+    const head={science:Object.keys(L.science).length+" 类 · "+L.stages.length+" 个阶段 · "+groups.length+" 组",exec:Object.keys(L.exec).length+" 类 · "+by(L.exec)+" · "+groups.length+" 组",
+      skills:Object.keys(L.skills).length+" 个组合技能 · "+by(L.skills),atoms:Object.keys(L.atoms).length+" 个原子操作 · "+by(L.atoms)+atomStats}[kind];
+    const intro={science:L.notes.science,exec:L.notes.exec,skills:L.notes.skills||"按操作功能浏览技能。每项技能有一个目标，并列出所需的原子操作。",atoms:L.notes.atoms}[kind];
+    const same=lastScope==="libraries/"+kind;
+    const split=(map,defs,label)=>Object.entries(map||{}).filter(([a,b])=>b.length>1||b[0]!==a).map(([a,b])=>'<li>'+esc(label+" "+a)+' → '+b.map(c=>esc(c+" "+(defs[c]?.name||""))).join("、")+'</li>').join("");
+    const changes=kind==="science"?split(L.crosswalk?.science_split,L.science,"原"):kind==="exec"?split(L.crosswalk?.exec_split,L.exec,"原"):"";
+    const header='<header class="ol-library-title"><h1>'+esc(LIBS[kind])+'</h1><p>'+esc(head)+'</p></header>'+catalogTabs(kind)+systemStrip(kind)+
+      '<details class="olib-sources"><summary>分类依据与来源</summary><p>'+esc(intro)+' '+({science:anchor("https://iupac.org/what-we-do/books/orangebook/","IUPAC 分析化学术语")+' · '+anchor("https://jcgm.bipm.org/vim/en/2.39.html","VIM 校准")+' · '+anchor("https://jcgm.bipm.org/vim/en/2.44.html","VIM 验证"),exec:anchor("https://proceedings.mlr.press/v306/bai26e.html","SafeLab 按阶段安全约束")+' · '+anchor("https://croningroup.gitlab.io/chemputer/xdl/standard/index.html","χDL 单元操作")+' · '+anchor("https://autoprotocol.org/specification/","Autoprotocol")+' · '+anchor("https://arxiv.org/abs/2505.22634","LabUtopia 分级"),skills:anchor("https://robodojo-benchmark.com/","RoboDojo 操作技能"),atoms:anchor("https://github.com/NVlabs/curobo","cuRobo")+' · '+anchor("grasp-sampling.html","grasp_auto 抓取采样")})[kind]+'</p>'+(changes?'<p><b>v4 拆分</b></p><ul>'+changes+'</ul>':'')+'</details>';
+    const atomStatusOptions=(cur)=>['<option value="">全部实现状态</option>',...["已实现","仿真已实现，实物待接入","待实现"].map(s=>{const n=Object.values(L.atoms).filter(a=>a.status===s).length;return '<option value="'+esc(s)+'"'+(cur===s?' selected':'')+'>'+esc(s)+'（'+n+'）</option>';})].join("");
+    if(!sel){
+      const support=kind==="science"?Object.values(portfolio.entries).filter(e=>e.support_tasks?.some(t=>t.id==="ROOM02")).length:0;
+      const statusSel=kind==="atoms"?'<label class="op-picker">具身实现状态<select id="lib-overview-status">'+atomStatusOptions(filter.status)+'</select></label>':"";
+      main.innerHTML=header+'<div class="olib-overview"><header><label class="op-picker">查找'+esc(LIBS[kind])+'<input type="search" id="lib-overview-q" placeholder="名称、组别、编号或说明"></label>'+statusSel+'<div class="lt-tools"><button type="button" class="op-linkbtn" data-lt-all="open">全部展开</button><button type="button" class="op-linkbtn" data-lt-all="close">全部收起</button></div></header>'+
+        '<p class="lt-coverage">'+esc(libCoverage(kind))+'</p><div class="lt-tree" id="lib-overview-groups">'+libTree(kind)+'</div><p class="op-empty" id="lib-overview-empty" hidden>没有匹配的条目</p></div>'+
+        (support?'<p class="op-note">'+support+' 项方案另列工位清场支持步骤，可在各实验的执行编排中查看完成条件。</p>':'')+
+        (kind==="skills"?'<details class="op-method-key"><summary>为何不含双臂技能</summary><p>本库按单臂移动操作机器人（移动底盘加一条机械臂）编写，所有组合技能均由单臂完成，故不收录双臂技能。PSILab 另有双臂抓取（<code>imitation_learning/bimanul_grasp</code>）与物体交接（<code>imitation_learning/handover</code>）任务，可作为今后扩展双臂平台的参考。</p></details>':'');
+      const refreshOv=()=>{
+        const q=main.querySelector("#lib-overview-q").value.trim().toLowerCase(),st=main.querySelector("#lib-overview-status")?.value||"";
+        if(kind==="atoms")filter.status=st;
+        const tree=main.querySelector("#lib-overview-groups");
+        for(const d of tree.querySelectorAll(".lt-leaf"))d.hidden=!!((q&&!d.dataset.q.includes(q))||(st&&d.dataset.status!==st));
+        for(const w of tree.querySelectorAll(".lt-groupwrap,.lt-topwrap"))w.hidden=!w.querySelector(".lt-leaf:not([hidden])");
+        main.querySelector("#lib-overview-empty").hidden=!!tree.querySelector(".lt-leaf:not([hidden])");
+      };
+      main.querySelector("#lib-overview-q").oninput=refreshOv;
+      if(kind==="atoms"){main.querySelector("#lib-overview-status").onchange=refreshOv;if(filter.status)refreshOv();}
+      lastScope="library-overview/"+kind;tab="portfolio";focusTaskAfterRender=null;
+      document.title=LIBS[kind]+" · 实验任务库 · OminiLab";main.setAttribute("aria-busy","false");
+      window.scrollTo(0,0);return;
+    }
+    const sideStatus=kind==="atoms"?'<label class="op-picker">实现状态<select id="lib-status">'+atomStatusOptions(filter.status)+'</select></label>':"";
+    main.innerHTML=header+'<p class="olib-back">'+anchor(libHref(kind),"返回"+LIBS[kind]+"总览")+'</p><div class="oc-columns oh-plan olib-browser"><aside class="oc-list oh-rail"><header><label class="op-picker">按组浏览<select id="lib-group"><option value="">全部组</option>'+groups.map(g=>'<option'+(filter.group===g.head?' selected':'')+'>'+esc(g.head)+'</option>').join("")+'</select></label>'+sideStatus+'<label class="op-picker">查找<input type="search" id="lib-q" placeholder="名称或编号" value="'+esc(filter.q)+'"></label><small id="lib-count" role="status"></small></header><div class="oc-scroll" id="lib-list">'+
+      groups.map(g=>'<section data-lib-group="'+esc(g.head)+'"><h3 class="olib-group">'+esc(g.head)+'</h3>'+g.items.map(k=>{const st=kind==="atoms"?(L.atoms[k]?.status||""):"";const badge=st&&st!=="已实现"?'<em class="olib-status '+(st==="待实现"?"olib-st-todo":"olib-st-sim")+'">'+esc(st==="待实现"?"待实现":"仿真")+'</em>':"";return '<a class="oh-task" data-lib-id="'+esc(k)+'" data-lib-status="'+esc(st)+'" data-q="'+esc((k+" "+libLabel(kind,k)+" "+st).toLowerCase())+'" href="'+libHref(kind,k)+'" aria-current="'+(k===sel)+'"><strong>'+esc(libLabel(kind,k))+badge+'</strong><small>'+esc(k+" · "+libUse(kind,k))+'</small></a>';}).join("")+'</section>').join("")+
+      '</div></aside><article class="oc-panel olib-detail">'+libDetail(kind,sel)+'</article></div>';
+    const updateList=()=>{
+      filter.q=main.querySelector("#lib-q").value;
+      filter.group=main.querySelector("#lib-group").value;
+      if(kind==="atoms")filter.status=main.querySelector("#lib-status")?.value||"";
+      const q=filter.q.trim().toLowerCase();let total=0;
+      for(const section of main.querySelectorAll("[data-lib-group]")){
+        let shown=0;
+        for(const a of section.querySelectorAll(".oh-task")){
+          const stMiss=kind==="atoms"&&filter.status&&a.dataset.libStatus!==filter.status;
+          a.hidden=!!((filter.group&&filter.group!==section.dataset.libGroup)||stMiss||!a.dataset.q.includes(q));
+          if(!a.hidden)shown++;
+        }
+        section.hidden=!shown;total+=shown;
+      }
+      const detail=main.querySelector(".olib-detail"),current=main.querySelector('#lib-list [aria-current="true"]');
+      if(!total){detail.hidden=true;}
+      else {
+        detail.hidden=false;
+        if(!current||current.hidden){
+          const first=main.querySelector("#lib-list .oh-task:not([hidden])");
+          if(current)current.setAttribute("aria-current","false");
+          first.setAttribute("aria-current","true");
+          detail.innerHTML=libDetail(kind,first.dataset.libId);
+          history.replaceState(null,"",first.hash);
+        }
+      }
+      main.querySelector("#lib-count").textContent=total?"匹配 "+total+" 个条目":"没有匹配的条目";
+    };
+    main.querySelector("#lib-q").oninput=updateList;
+    main.querySelector("#lib-group").onchange=updateList;
+    if(kind==="atoms")main.querySelector("#lib-status").onchange=updateList;
+    updateList();
+    lastScope="libraries/"+kind;tab="portfolio";focusTaskAfterRender=null;
+    document.title=LIBS[kind]+" · 实验任务库 · OminiLab";main.setAttribute("aria-busy","false");
+    const list=main.querySelector("#lib-list"),cur=list.querySelector('[aria-current="true"]');
+    if(cur&&(cur.offsetTop<list.scrollTop||cur.offsetTop>list.scrollTop+list.clientHeight-40))list.scrollTop=cur.offsetTop-60;
+    if(!same)window.scrollTo(0,0);
+  }
+  let readinessFilter={exp:"",only:"",q:""};
+  function downloadAcceptance(){
+    const revision=window.OL_BUILD||"dev",reference=cases.find(c=>c.id===portfolio.packages.P.experiment_id);
+    const rows=[["实验编号","方法编号","实验名称","门类","方法类","实验方法","实验室","难度","分级依据","科学步骤数","具身筛选","直接操作数","仪器调用数","观测分析数","未绑定设备或功能的调用数","缺专用仪器数","通过的编排检查数","编排检查总数","整房可派发","正式计分","构建号","实验页面"]];
+    for(const [id,e] of Object.entries(portfolio.entries)){
+      const ref=id==="P",m=portfolio.catalog.classes[id].method,a=e.embodied?.assessment,j=e.juice,mp=e.method_plan;
+      const checks=j?.check?Object.values(j.check):null;
+      const hash=ref?"#"+reference.id+"/protocol":portHref(id,"protocol");
+      rows.push([id,m.no,e.title,m.group_id+". "+m.group,m.cls+" "+m.cls_name,m.sub_name,roomDisplayName(entryRoom(e)),e.level.id,e.level.why.join("、"),e.science.length,
+        ref?"论文参考":a?.status,a?.direct,a?.instrument,a?.analysis,a?.unbound,j?.missing_instruments?.length,
+        checks?.filter(Boolean).length,checks?.length,(ref?reference.dispatch==="READY":mp?.dispatchable)?"是":"否",
+        ref?reference.credit:mp?.formal_credit,revision,location.origin+location.pathname+hash]);
+    }
+    const field=value=>{
+      let text=String(value??"");
+      if(/^[\s]*[=+@-]/.test(text))text="'"+text;
+      return '"'+text.replaceAll('"','""')+'"';
+    };
+    const csv=rows.map(row=>row.map(field).join(",")).join("\r\n")+"\r\n";
+    downloadFile("OminiLab-实验验收-"+revision+".csv",new Blob(["\uFEFF",csv],{type:"text/csv;charset=utf-8"}));
+  }
+  // Lab readiness: per room, which experiments are arranged, which have complete assets, scene acceptance and execution records.
+  const PIONEER_PAGES={iodine_clock:["iodine-evidence.html","碘钟反应执行证据"],solgel:["solgel-workflow.html#execution","溶胶–凝胶执行、采集与评测"]};
+  function labReadiness(){
+    const R=portfolio.lab_readiness;if(!R)return "";
+    const T=R.total,K=R.gap_kinds||{},labs=R.labs;
+    const layoutOk=labs.filter(l=>l.acceptance&&!l.acceptance.layout_issues).length;
+    const formalRooms=labs.filter(l=>l.acceptance?.raw&&l.acceptance.raw!=="UNVERIFIED").length;
+    const runExps=new Set(labs.flatMap(l=>[...l.executed.map(x=>x.exp),...l.pioneers.map(p=>p.exp)]));
+    const checks=Object.keys(portfolio.juice_summary?.by_check||{}).length;
+    const meter=(label,n,d,cls)=>'<div class="lr-meter '+cls+'"><span>'+esc(label)+'</span><span class="or-bar-track"><i style="width:'+(d?Math.max(n?2:0,100*n/d):0).toFixed(1)+'%"></i></span><b>'+n+' / '+d+'</b></div>';
+    const kpi=(q,value,unit,desc,cls)=>'<div class="or-kpi lr-q '+cls+'"><small>'+esc(q)+'</small><strong>'+value+' <em>'+esc(unit)+'</em></strong><span>'+esc(desc)+'</span></div>';
+    const kpis='<div class="or-kpis lr-kpis">'+
+      kpi("哪些实验的编排可以做",T.arranged+" / "+T.experiments,"项实验","科学步骤已拆成执行子任务、组合技能与原子操作，并通过 "+checks+" 项编排检查（物料绑定、航段衔接、装样先于测定、归还与清场等）。","or-good")+
+      kpi("哪些实验的资产已经完备",T.assets_complete+" / "+T.experiments,"项实验","所需器皿、仪器与 3D 模型都已放进实验室场景，可直接进入仿真执行；其余实验缺什么，见下方各实验室。",T.assets_complete?"":"or-bad")+
+      kpi("哪些实验室可用",labs.length,"间已建场景",layoutOk+" 间布局安全规则全部通过；正式整房验收 "+formalRooms+" 间（已申请，待回执）。","")+
+      kpi("哪些实验已经完成",T.formal_credit,"项正式完成",runExps.size+" 项实验已有仿真执行或演练记录（未计分）；已登记技能 "+T.qualified_skills+" 项，只在隔离工位适用。","")+'</div>';
+    const shortRun=t=>String(t||"").replace(/（[^）]*）/g,"").replace(/^[A-Z]\d+\.\d+\s*·\s*/,"");
+    const runs=[];
+    const order=[...labs].sort((a,b)=>b.assets_complete-a.assets_complete||b.experiments-a.experiments);
+    const cards=order.map(l=>{
+      const a=l.acceptance,ready=l.assets_complete?["lr-ok","可做 "+l.assets_complete+" 项"]:["lr-wait","待补资产"];
+      const gaps=l.gaps.map(g=>'<li><b>'+esc(g.name)+'</b><span>'+g.experiments+' 项实验</span>'+(g.top?.length?'<small>'+g.top.slice(0,5).map(t=>esc(t.item)+(t.experiments>1?' ×'+t.experiments:'')).join("、")+'</small>':'')+'</li>').join("");
+      const done=[...l.executed.map(x=>{runs.push({lab:l,exp:x.exp,html:anchor(portHref(x.exp,"steps"),expNo(x.exp)+" "+shortRun(x.title)),note:x.steps+" 个执行项 · 技能仅隔离登记 "+x.isolated+" · 同场景审定 "+x.qualified+" · 正式计分 "+x.formal});
+          return '<li>'+anchor(portHref(x.exp,"steps"),expNo(x.exp)+" "+shortRun(x.title))+'<small>'+x.steps+' 个执行项 · 正式计分 '+x.formal+'</small></li>';}),
+        ...l.pioneers.map(p=>{const pg=PIONEER_PAGES[p.kind],t=portfolio.entries[p.exp]?.title||p.exp;
+          runs.push({lab:l,exp:p.exp,html:anchor(portHref(p.exp),expNo(p.exp)+" "+t)+(pg?" · "+anchor(pg[0],pg[1]):""),note:"先锋实验 · 仿真执行、数据采集与评测（未计分）"});
+          return '<li>'+anchor(portHref(p.exp),expNo(p.exp)+" "+t)+'<small>先锋实验'+(pg?' · '+anchor(pg[0],pg[1]):'')+'</small></li>';})].join("");
+      const list=[...l.list].sort((x,y)=>(y.assets_ok-x.assets_ok)||expNo(x.id).localeCompare(expNo(y.id)));
+      const rows=list.map(x=>{const e=portfolio.entries[x.id],other=x.gaps.map(k=>K[k]||k);
+        return '<li class="'+(x.assets_ok?"lr-row-ok":"")+'"><a href="'+esc(portHref(x.id))+'"><code>'+esc(expNo(x.id))+'</code><span>'+esc(e?.title||x.id)+'</span></a><small>'+esc(x.level+" · "+x.tier)+'</small><em>'+esc(x.assets_ok?"资产完备"+(other.length?"（另："+other.join("、")+"）":""):"缺："+other.join("、"))+'</em></li>';}).join("");
+      return '<article class="lr-lab" id="lab-'+esc(l.id)+'"><header><div><h3>'+esc(l.name)+'</h3><small>'+esc(l.stations+" 个工位 · "+l.fixtures+" 件设施与仪器 · "+l.experiments+" 项实验")+'</small></div><span class="lr-badge '+ready[0]+'">'+esc(ready[1])+'</span></header>'+
+        meter("编排完成",l.arranged,l.experiments,"lr-good")+meter("资产完备",l.assets_complete,l.experiments,l.assets_complete?"lr-good":"lr-bad")+meter("场景已绑定的执行步骤",l.scene_ready_rows,l.rows,"")+
+        (a?'<p class="lr-acc"><b>场景验收</b>布局安全规则 '+a.layout_pass+' / '+(a.layout_pass+a.layout_issues)+' 通过'+(a.layout_issues?'（'+a.layout_issues+' 项待复核）':'')+'；必检操作 '+a.passed+' 项有通过证据，'+a.manual+' 项由人工执行；正式整房验收'+(a.raw==="UNVERIFIED"?'待回执':'：'+esc(a.raw))+'。</p>':'')+
+        (gaps?'<div class="lr-gaps"><b>缺什么</b><ul>'+gaps+'</ul></div>':'<p class="lr-acc"><b>缺什么</b>没有资产缺口。</p>')+
+        (done?'<div class="lr-done"><b>已有执行记录</b><ul>'+done+'</ul></div>':'')+
+        '<details class="lr-list"><summary>查看 '+l.experiments+' 项实验（资产完备的在前）</summary><ol>'+rows+'</ol></details></article>';
+    }).join("");
+    const complete=labs.flatMap(l=>l.complete_ids.map(id=>[id,l]));
+    complete.sort((a,b)=>expNo(a[0]).localeCompare(expNo(b[0])));
+    const completeList='<details class="oc-panel lr-complete"><summary>资产完备的 '+complete.length+' 项实验</summary><ol class="lr-rows">'+complete.map(([id,l])=>{const e=portfolio.entries[id];
+      return '<li class="lr-row-ok"><a href="'+esc(portHref(id))+'"><code>'+esc(expNo(id))+'</code><span>'+esc(e.title)+'</span></a><small>'+esc(l.name+" · "+(e.level?.id||"")+" · "+assessmentLabel(e))+'</small></li>';}).join("")+'</ol></details>';
+    const runList='<section class="oc-panel lr-runs" id="lr-runs"><div class="op-list-head"><h2>已完成与进行中的实验</h2><small>正式完成 '+T.formal_credit+' 项</small></div>'+
+      '<p class="op-note">正式完成指整项实验在验收场景中由机器人执行并取得计分。目前还没有实验达到这一标准；下列实验已有仿真执行、演练或先锋验证记录。</p><ul class="lr-runlist">'+
+      runs.map(r=>'<li><strong>'+r.html+'</strong><small>'+esc(r.lab.name)+' · '+esc(r.note)+'</small></li>').join("")+'</ul></section>';
+    return '<section class="lr-overview">'+kpis+'</section>'+
+      '<section class="lr-section" id="lr-labs"><div class="op-list-head"><h2>按实验室</h2><small>'+labs.length+' 间实验室 · 按资产完备的实验数排序</small></div><div class="lr-labs">'+cards+'</div></section>'+completeList+runList;
+  }
+  function renderReadiness(selectedExp){
+    const er=portfolio.execution_readiness, c=portfolio.counts;
+    if(!er){main.innerHTML='<section class="oc-panel"><h2>执行就绪数据尚未生成</h2></section>';return;}
+    const s=er.summary, reg=er.skill_registry;
+    const sameScope=lastScope==="readiness";
+    const expanded=new Set([...main.querySelectorAll("details[data-ready][open]")].map(el=>el.dataset.ready));
+    if(selectedExp)expanded.add("steps");
+    const fold=(key,label)=>'<details class="oc-panel or-fold" data-ready="'+esc(key)+'"'+(expanded.has(key)?' open':'')+'><summary>'+esc(label)+'</summary>';
+    lastScope="readiness";tab="portfolio";focusTaskAfterRender=null;
+    const flags=er.flagships||[];
+    const chosen=flags.find(x=>x.id===selectedExp)||flags.find(x=>x.id===readinessFilter.exp)||flags[0];
+    readinessFilter.exp=chosen?.id||"";
+    // step status: same rule as the release data (isolated_only_steps counts registry_status containing "隔离 100 g")
+    const stepState=r=>r.scope_qualified?"ok":(r.registry_status||"").includes("隔离 100 g")?"iso":"none";
+    const STATE={ok:"同场景已审定",iso:"仅隔离 100 g 登记",none:"未登记"};
+    const ACTOR={embodied:"具身操作",robot:"机器人",mobile:"移动底盘",instrument:"仪器调用",instrument_program:"仪器程序",compute:"观测与分析",observation:"观测",CPU_program:"计算程序",automatic_precondition:"自动前检"};
+    const actorName=a=>ACTOR[a]||a;
+    const shortTitle=t=>String(t||"").replace(/（[^）]*）/g,"").replace(/\s*·\s*/g," · ").trim();
+    const shortLane=t=>String(t||"").replace(/（[^）]*）/g,"").replace(/\s*\+\s*/g," + ").replace(/\s+/g," ").trim();
+    const pct=(n,d)=>d?Math.max(n?1.5:0,100*n/d):0;
+    const N=s.total_experiments;
+    const steps=chosen?.steps||[],states={qualified:"ok",isolated:"iso",unreg:"none"};
+    const byState={ok:0,iso:0,none:0};for(const row of steps)byState[stepState(row)]++;
+    if(readinessFilter.only==="qualified"&&!byState.ok)readinessFilter.only="";
+    const stepRows=steps.filter(r=>!readinessFilter.only||stepState(r)===states[readinessFilter.only]);
+    const fullDist=er.first_blocker_full_room||[], wsDist=er.first_blocker_workstation||[];
+    const wsMax=Math.max(1,...wsDist.map(r=>r.count));
+    const bar=r=>'<li class="or-bar or-a-'+esc(r.actor)+'" title="'+esc(r.blocker_kind+" · "+r.owner_lane)+'"><span class="or-bar-label"><strong>'+esc(r.title)+'</strong> '+code(r.type)+'</span>'+
+      '<span class="or-bar-track"><i style="width:'+pct(r.count,wsMax).toFixed(1)+'%"></i></span><b>'+r.count+'</b>'+
+      '<small class="or-bar-meta">'+esc(actorName(r.actor))+' · '+esc(r.blocker_kind)+' · '+esc(shortLane(r.owner_lane))+'</small></li>';
+    const gaps=[["3D 容器/库存资产缺口",s.missing_asset_experiments],["缺专用仪器场景模型",s.missing_instrument_experiments],["房间门/关节待验证",s.room_gap_experiments]];
+    const entry=fullDist.length===1?fullDist[0]:null;
+    const kpi=(label,value,total,description,status)=>'<div class="or-kpi '+status+'"><small>'+esc(label)+'</small><strong>'+value+' <em>/ '+total+'</em></strong><meter aria-label="'+esc(label)+'" value="'+value+'" max="'+total+'"></meter><span>'+esc(description)+'</span></div>';
+    const overview='<section class="oc-panel or-overview"><h2>整房派发与正式计分</h2><div class="or-kpis">'+
+      kpi("编排检查通过",s.plan_gate_passed,c.benchmark_experiments,Object.keys(portfolio.juice_summary.by_check).length+' 项编排检查 · 另有 '+s.reference_experiments+' 项论文参考',"or-good")+
+      kpi("可整房派发",s.dispatchable_experiments,N,"可直接交给机器人执行的完整实验","")+
+      kpi("正式计分",s.formal_credit_experiments,N,"已取得完整实验执行成绩","")+'</div>'+
+      (entry?'<div class="or-why"><div><small>首个阻塞步骤</small><strong>'+esc(entry.title)+'</strong></div><p>涉及 '+entry.count+' 项实验 · '+esc(entry.blocker_kind)+'</p></div>':'')+'</section>';
+    const eAtoms=Object.values(portfolio.libraries?.atoms||{}).filter(a=>a.family==="E");
+    const atomBars=eAtoms.length?[["已实现",eAtoms.filter(a=>a.status==="已实现").length,"or-s-ok"],["仿真已实现，实物待接入",eAtoms.filter(a=>a.status==="仿真已实现，实物待接入").length,"or-s-iso"],["待实现",eAtoms.filter(a=>a.status==="待实现").length,"or-s-none"]]:[];
+    const tierDist=[...(portfolio.libraries?.tiers||[]),"论文参考"].map(lbl=>[lbl,Object.values(portfolio.entries).filter(e=>assessmentLabel(e)===lbl).length]).filter(([,n])=>n>0);
+    const resources=fold("resources","资源缺口、原子实现与技能登记")+'<div class="or-gaps"><h3>资源缺口 <small>涉及的实验数，可重叠</small></h3><ul>'+
+      gaps.map(([l,n])=>'<li><span>'+esc(l)+'</span><span class="or-bar-track"><i style="width:'+pct(n,N).toFixed(1)+'%"></i></span><b>'+n+' / '+N+'</b></li>').join("")+'</ul></div>'+
+      (tierDist.length?'<div class="or-gaps or-tiers"><h3>实验基准分层 <small>共 '+N+' 项，互不重叠</small></h3><ul>'+
+        tierDist.map(([l,n],idx)=>'<li class="'+(idx===0?'or-s-ok':idx===1?'or-s-iso':'')+'"><span>'+esc(l)+'</span><span class="or-bar-track"><i style="width:'+pct(n,N).toFixed(1)+'%"></i></span><b>'+n+' / '+N+'</b></li>').join("")+'</ul></div>':'')+
+      (atomBars.length?'<div class="or-gaps or-atoms"><h3>具身原子操作实现进度 <small>共 '+eAtoms.length+' 项 · '+anchor(libHref("atoms"),"查看原子操作库 ›")+'</small></h3><ul>'+
+        atomBars.map(([l,n,cls])=>'<li class="'+cls+'"><span>'+esc(l)+'</span><span class="or-bar-track"><i style="width:'+pct(n,eAtoms.length).toFixed(1)+'%"></i></span><b>'+n+' / '+eAtoms.length+'</b></li>').join("")+'</ul></div>':'')+
+      '<p>'+c.total_execution_instances+' 个计划实例。'+esc(c.difference_note)+'</p><h3>已登记技能与适用范围</h3><ul>'+reg.qualified_skills.map(x=>'<li>'+code(x.id)+' '+esc(x.status)+' · '+esc(x.scope)+'</li>').join("")+'</ul></details>';
+    const blockers=fold("distribution","全部实验的阻塞步骤分布")+'<div class="or-blockers"><div class="op-list-head"><h2>先卡在哪一步</h2><small>'+N+' 项实验各计一次</small></div>'+
+      (entry?'<p class="or-lead"><b>整房执行</b>'+entry.count+' 项实验的第一步都是 <strong>'+esc(entry.title)+'</strong> '+code(entry.type)+'，全部卡在入口：'+esc(entry.blocker_kind)+'，责任线 '+esc(shortLane(entry.owner_lane))+'。</p>':
+        '<h3>整房执行首个阻塞步骤</h3><ol class="or-bars">'+fullDist.map(bar).join("")+'</ol>')+
+      '<h3>跳过 ROOM01 物流后，第一个工位步骤卡在哪里</h3>'+
+      '<p class="or-key"><span class="or-a-embodied"><i></i>具身操作</span><span class="or-a-compute"><i></i>观测与分析</span><span class="or-a-instrument"><i></i>仪器调用</span><span class="or-a-mobile"><i></i>移动底盘</span></p>'+
+      '<ol class="or-bars">'+wsDist.slice(0,10).map(bar).join("")+'</ol>'+
+      (wsDist.length>10?'<details class="or-fine"><summary>其余 '+(wsDist.length-10)+' 种（'+wsDist.slice(10).reduce((a,r)=>a+r.count,0)+' 项实验）</summary><ol class="or-bars">'+wsDist.slice(10).map(bar).join("")+'</ol></details>':'')+
+      '</div></details>';
+    const flagCards=fold("flagships","代表实验的技能资格")+'<div class="op-list-head"><h2>代表实验逐步资格</h2><small>点卡片看逐步对照</small></div><div class="or-flags">'+
+      flags.map(x=>{const u=x.total_steps-x.qualified_in_scope_steps-x.isolated_only_steps;
+        return '<a class="or-flag" href="'+portHref("readiness",x.id)+'"'+(x.id===chosen?.id?' aria-current="true"':'')+' title="'+esc(x.title)+'"><small>'+esc(x.group)+'</small><strong>'+esc(shortTitle(x.title))+'</strong>'+
+        '<span class="or-stack" role="img" aria-label="'+x.qualified_in_scope_steps+' 步已审定，'+x.isolated_only_steps+' 步仅隔离登记，'+u+' 步未登记"><i class="or-s-ok" style="flex:'+x.qualified_in_scope_steps+'"></i><i class="or-s-iso" style="flex:'+x.isolated_only_steps+'"></i><i class="or-s-none" style="flex:'+u+'"></i></span>'+
+        '<span class="or-stack-key"><b>'+x.total_steps+'</b> 步'+(x.qualified_in_scope_steps?' · 已审定 '+x.qualified_in_scope_steps:'')+' · 仅隔离登记 '+x.isolated_only_steps+' · 未登记 '+u+'</span>'+
+        '<span class="or-first"><b>首个阻塞</b>'+esc(x.first_blocking_step.title)+'</span></a>';}).join("")+
+      '</div><p class="or-key"><span class="or-s-ok"><i></i>同场景已审定</span><span class="or-s-iso"><i></i>仅隔离 100 g 登记（当前场景未审定）</span><span class="or-s-none"><i></i>未登记</span></p></details>';
+    const rq=readinessFilter.q.trim().toLowerCase();
+    const stepMatchesQ=r=>!rq||[r.id,r.title,r.type,r.type_name,r.owner,r.owner_lane,r.blocker_kind,r.registry_status,r.note,...(r.skills||[])].join(" ").toLowerCase().includes(rq);
+    const stepLine=r=>{const st=stepState(r), t=String(r.title||"").replace(/^#\d+\s+/,""), tn=r.type_name&&r.type_name!==r.type&&r.type_name!==t?r.type_name:"";
+      const hay=[r.id,r.title,r.type,r.type_name,r.owner,r.owner_lane,r.blocker_kind,r.registry_status,r.note,...(r.skills||[])].join(" ").toLowerCase();
+      return '<li class="op-line or-step or-s-'+st+'" data-rq="'+esc(hay)+'"'+(stepMatchesQ(r)?'':' hidden')+'><details class="op-expand"><summary class="op-row-head"><small class="op-order">'+String(r.seq).padStart(2,"0")+'</small><div class="or-step-main"><strong>'+esc(t)+'</strong><small>'+esc(actorName(r.actor))+(tn?' · '+esc(tn):'')+(t!==r.type?' '+code(r.type):'')+'</small></div><span class="op-chip or-chip-'+st+'">'+STATE[st]+'</span></summary>'+
+        '<div class="op-linebody"><dl class="or-dl"><dt>注册表状态</dt><dd>'+esc(r.registry_status)+'</dd><dt>缺口类型</dt><dd>'+esc(r.blocker_kind)+'</dd><dt>归属线</dt><dd>'+esc(r.owner_lane)+'</dd>'+(r.note?'<dt>说明</dt><dd>'+esc(r.note)+'</dd>':'')+'<dt>步骤</dt><dd>'+code(r.id)+(r.owner?' · '+esc(r.owner):'')+(r.skills?.length?' · 技能 '+r.skills.map(code).join(" "):'')+'</dd></dl></div></details></li>';};
+    const fb=chosen?.first_blocking_step, fw=chosen?.first_workstation_blocker;
+    const detail=chosen?fold("steps","逐步核对 · "+shortTitle(chosen.title))+'<div class="or-detail" id="or-detail"><div class="op-list-head"><div><small>'+esc(chosen.group)+'</small><h2>'+esc(shortTitle(chosen.title))+'</h2></div>'+anchor(chosen.href,"打开实验编排","oc-button")+'</div>'+
+      '<p class="op-accept"><b>首个不可派发步骤</b>'+code(fb.id)+' '+esc(fb.title)+' <span class="muted">· '+esc(shortLane(fb.owner_lane))+'</span></p>'+
+      (fw?'<p class="op-accept"><b>首个工位阻塞</b>'+code(fw.id)+' '+esc(fw.title)+' <span class="muted">· '+esc(shortLane(fw.owner_lane))+'</span></p>':'')+
+      '<details class="or-fine"><summary>原因与背景</summary><dl class="or-dl"><dt>完整标题</dt><dd>'+esc(chosen.title)+'</dd><dt>场景</dt><dd>'+esc(chosen.scene)+'</dd><dt>首个不可派发</dt><dd>'+esc(fb.blocker_kind)+'。'+esc(fb.reason||"")+'</dd>'+(fw?'<dt>首个工位阻塞</dt><dd>'+esc(fw.blocker_kind)+'。'+esc(fw.reason||"")+'</dd>':'')+(chosen.context_note?'<dt>背景</dt><dd>'+esc(chosen.context_note)+'</dd>':'')+'</dl></details>'+
+      '<div class="or-step-tools"><nav class="ox-switch or-filter" aria-label="步骤资格筛选">'+[["","全部",steps.length],...(byState.ok?[["qualified","同场景已审定",byState.ok]]:[]),["isolated","仅隔离 100 g 登记",byState.iso],["unreg","未登记",byState.none]].map(([k,l,n])=>'<button type="button" class="oc-button" data-rfilter="'+k+'" aria-pressed="'+(readinessFilter.only===k)+'">'+esc(l)+'（'+n+'）</button>').join("")+'</nav>'+
+      '<input type="search" id="or-step-q" class="or-step-search" placeholder="筛选步骤名、ID 或归属线" value="'+esc(readinessFilter.q)+'" aria-label="筛选步骤"></div>'+
+      '<ol class="op-lines or-steps">'+stepRows.map(stepLine).join("")+'</ol></div></details>':'';
+    const probes=(er.open_loop_robustness_probes||[]).map(p=>
+      '<details class="oc-panel or-probe"><summary><span><small>开环回放鲁棒性地图 · 非技能资格 · 不计分</small><strong>'+esc(p.title)+'</strong></span></summary><div class="or-probe-metrics">'+(p.metrics||[]).map(m=>'<span><b>'+esc(m.value)+'</b><small>'+esc(m.label)+'</small></span>').join("")+'</div>'+
+      '<p class="op-accept"><b>口径边界</b>'+esc(p.framing_note)+'</p><p class="muted">'+esc(p.scene)+' · '+esc(p.plan)+' · dispatchable='+String(!!p.dispatchable)+' · formal_credit='+esc(p.formal_credit)+'</p>'+
+      '<div class="oc-wrap"><table class="oc-table"><thead><tr><th>日期</th><th>批次 / 范围</th><th>通过 / 总数</th><th>关键实测与失败模式</th><th>工程读数与下一步</th></tr></thead><tbody>'+
+      (p.runs||[]).map(r=>'<tr><td>'+code(r.date)+'</td><td><strong>'+esc(r.name)+'</strong><br><small class="muted">'+esc(r.wall)+'</small></td><td><strong>'+esc(r.passed)+'</strong></td><td>'+esc(r.findings)+'</td><td>'+esc(r.reading)+'</td></tr>').join("")+
+      '</tbody></table></div></details>').join("");
+    const download='<button type="button" class="ol-download" data-acceptance-csv>下载验收清单 <small>CSV</small></button>';
+    const labN=portfolio.lab_readiness?.labs.length;
+    main.innerHTML=libraryHeading("执行就绪",(labN?labN+" 间实验室 · ":"")+N+" 项实验的编排、资产、场景与执行进度","assets/vanguard/solgel/solgel_overview_oblique.jpg","材料实验室 · 仿真场景",download)+
+      catalogTabs("readiness")+labReadiness()+'<section class="or-register"><h2>派发、技能资格与阻塞明细</h2>'+overview+resources+blockers+flagCards+detail+probes+'</section>';
+    document.title="执行就绪 · 实验任务库 · OminiLab";
+    main.setAttribute("aria-busy","false");
+    if(!sameScope)window.scrollTo(0,0);
+    else if(selectedExp&&!readinessFilter.only){const d=main.querySelector("#or-detail");if(d&&d.getBoundingClientRect().top>innerHeight)d.scrollIntoView({block:"start"});}
+  }
+
+  // Catalog scope: the robot benchmark (具身基准 and 具身基准·仪器待接入) by default; the checkbox adds the
+  // instrument-orchestration references (R01–R19) and the paper reference (P01).
+  const ROBOT_SCOPE="机器人基准";
+  const robotTiers=()=>(portfolio.libraries?.tiers||[]).slice(0,2);
+  const assessmentLabel=e=>e.embodied?.assessment?.status||"论文参考";
+  const isRobot=e=>robotTiers().includes(assessmentLabel(e));
+  const scopeOf=(e,label)=>label===ROBOT_SCOPE?isRobot(e):assessmentLabel(e)===label;
+  const inScope=e=>catalog.refs||isRobot(e);
+  const levelLabel=lv=>(lv.band?lv.band+" · ":"")+lv.id+" "+lv.name;
+  const levelTags=lv=>{const T=portfolio.libraries?.level_tags||[];return (lv?.tags||[]).map(id=>T.find(t=>t.id===id)).filter(Boolean);};
+  const entryRoom=e=>e.juice?.scene||e.scene||"";
+  const methodGroups=()=>portfolio.catalog.method_groups||[];
+  // catalog.domain is a group letter (A–H) or a method class (A1); catalog.category is "class:sub".
+  function methodName(domain,category){
+    const T=portfolio.catalog.method_tree||[];
+    if(category){
+      const [cls,sub]=category.split(":"),x=T.find(t=>t.cls===cls),s=x?.subs.find(u=>String(u.sub)===sub);
+      return s?cls+" · "+s.name:category;
+    }
+    if(/^[A-Z]$/.test(domain)){const g=methodGroups().find(v=>v.id===domain);return g?domain+". "+g.name:domain;}
+    const x=T.find(t=>t.cls===domain);return x?x.cls+" "+x.name:domain;
+  }
+  const methodMatch=(m,f)=>{
+    if(!f.domain)return true;
+    if(!m)return false;
+    if(f.category)return m.cls+":"+m.sub===f.category;
+    return /^[A-Z]$/.test(f.domain)?m.group_id===f.domain:m.cls===f.domain;
+  };
+  let catalogHay=null;
+  function entryHay(id){
+    catalogHay??=new Map();
+    if(!catalogHay.has(id)){
+      const e=portfolio.entries[id],c=portfolio.catalog.classes[id],m=c.method||{},rm=entryRoom(e);
+      catalogHay.set(id,[id,m.no,...(m.aliases||[]),e.title,m.group,m.cls,m.cls_name,m.sub_name,c.name,e.level?.id,e.level?.name,
+        levelTags(e.level).map(t=>t.name).join(" "),rm,roomDisplayName(rm),assessmentLabel(e)].join(" ").toLowerCase());
+    }
+    return catalogHay.get(id);
+  }
+  // A query equal to an experiment id, its number or one of its earlier numbers matches it even outside the current scope.
+  const exactHit=(id,q)=>{const m=portfolio.catalog.classes[id].method||{};return !!q&&[id,m.no,...(m.aliases||[])].some(x=>x&&x.toLowerCase()===q);};
+  function catalogMatch(id,e,f,ignoreScope=false){
+    const q=f.term.trim().toLowerCase(),m=portfolio.catalog.classes[id].method;
+    if(!ignoreScope&&!(f.refs||isRobot(e))&&!exactHit(id,q))return false;
+    if(f.room&&entryRoom(e)!==f.room)return false;
+    if(f.tag&&!(e.level?.tags||[]).includes(f.tag))return false;
+    if(f.level&&e.level?.id!==f.level)return false;
+    if(!methodMatch(m,f))return false;
+    return !q||entryHay(id).includes(q);
+  }
+  // Facet counts: matches with every other filter applied and this one set to the given value.
+  const facetCount=(key,value)=>{const f={...catalog,[key]:value};return Object.entries(portfolio.entries).filter(([id,e])=>catalogMatch(id,e,f)).length;};
+  function activeFilterChips(){
+    const chips=[];
+    if(catalog.domain)chips.push(["method","实验方法："+methodName(catalog.domain,catalog.category)]);
+    if(catalog.room)chips.push(["room","实验室："+roomDisplayName(catalog.room)]);
+    if(catalog.level){
+      const lv=portfolio.libraries?.levels?.find(l=>l.id===catalog.level);
+      chips.push(["level","难度："+(lv?lv.id+" "+lv.name:catalog.level)]);
+    }
+    if(catalog.tag){
+      const tg=portfolio.libraries?.level_tags?.find(t=>t.id===catalog.tag);
+      chips.push(["tag","关键操作："+(tg?tg.name:catalog.tag)]);
+    }
+    if(catalog.refs)chips.push(["refs","包含参考实验"]);
+    if(catalog.term.trim())chips.push(["term","关键词："+catalog.term.trim()]);
+    if(!chips.length)return "";
+    return '<div class="op-active-filters" role="region" aria-label="已启用筛选">'+
+      chips.map(([k,lbl])=>'<button type="button" class="op-active-chip" data-clear-filter="'+esc(k)+'" title="点击移除此筛选">'+esc(lbl)+' <b aria-hidden="true">×</b></button>').join("")+
+      '<button type="button" class="op-clear-all" data-clear-filter="all">重置筛选</button></div>';
+  }
+  function catalogResults(){
+    const q=catalog.term.trim().toLowerCase();
+    const matches=Object.entries(portfolio.entries).filter(([id,e])=>catalogMatch(id,e,catalog));
+    const hiddenRefs=catalog.refs?0:Object.entries(portfolio.entries).filter(([id,e])=>!isRobot(e)&&catalogMatch(id,e,catalog,true)&&!catalogMatch(id,e,catalog)).length;
+    const no=id=>portfolio.catalog.classes[id].method?.no||"~";
+    matches.sort((a,b)=>(exactHit(a[0],q)?0:1)-(exactHit(b[0],q)?0:1)||no(a[0]).localeCompare(no(b[0])));
+    const start=catalog.page*pageSize, pages=Math.ceil(matches.length/pageSize);
+    const rowHref=id=>id==="P"?"#"+portfolio.packages.P.experiment_id+"/protocol":portHref(id);
+    const rows=matches.slice(start,start+pageSize).map(([id,e])=>{
+      const c=portfolio.catalog.classes[id],m=c.method,lv=e.level,rm=entryRoom(e),tier=assessmentLabel(e);
+      const tags=levelTags(lv).map(t=>'<button type="button" class="op-tag-pill" data-tag="'+esc(t.id)+'" aria-pressed="'+(catalog.tag===t.id)+'" title="'+esc((catalog.tag===t.id?"再点一次取消：":"只看含此操作的实验：")+t.rule)+'">'+esc(t.name)+'</button>').join("");
+      return '<div class="op-result'+(isRobot(e)?'':' op-result-ref')+'" data-case="'+esc(id)+'"><a href="'+rowHref(id)+'"><small>'+esc(m?m.no:id)+'</small><strong>'+esc(e.title)+
+        '<small class="op-category">'+esc((m?m.cls+" "+m.cls_name+" / "+m.sub_name:c.group+" / "+c.name)+(rm?" · "+roomDisplayName(rm):""))+'</small></strong></a>'+
+        (tags?'<div class="op-row-tags" role="group" aria-label="关键机器人操作">'+tags+'</div>':'')+
+        '<span>'+(lv?'<b class="op-level op-'+esc(lv.id)+'">'+esc(levelLabel(lv))+'</b>':'')+'<br>'+e.science.length+' 个科学步骤 · <em class="op-tier'+(isRobot(e)?'':' op-tier-ref')+'">'+esc(tier)+'</em></span></div>';
+    }).join("");
+    const head=(catalog.domain?methodName(catalog.domain,catalog.category):"全部实验方法")+(catalog.room?" · "+roomDisplayName(catalog.room):"");
+    const bands=(portfolio.libraries?.bands||[]).map(b=>b.name+" "+matches.filter(([,e])=>b.levels.includes(e.level?.id)).length).join(" · ");
+    return '<div class="op-list-head"><h3>'+esc(head)+'</h3><small id="op-count" role="status">'+matches.length+' 项实验'+(catalog.refs?'（含参考实验）':'')+'</small></div>'+
+      (bands&&matches.length?'<p class="op-band-summary">难度分布　'+esc(bands)+'</p>':'')+activeFilterChips()+
+      (hiddenRefs?'<p class="op-note op-hidden-refs">另有 '+hiddenRefs+' 项参考实验符合条件，<button type="button" class="op-linkbtn" data-show-refs>一并列出</button></p>':'')+
+      (rows?'<div class="op-result-labels" aria-hidden="true"><span>编号</span><span>实验名称 · 方法 · 实验室 · 关键机器人操作</span><span>难度与基准层级</span></div>'+rows:'<p class="op-empty">没有找到匹配的实验，可点击上方重置筛选。</p>')+
+      (pages>1?'<div class="op-pages"><button data-page="-1"'+(!catalog.page?' disabled':'')+'>上一页</button><small>第 '+(catalog.page+1)+' / '+pages+' 页</small><button data-page="1"'+(catalog.page+1>=pages?' disabled':'')+'>下一页</button></div>':'');
+  }
+  function filterSummary(){
+    const n=[catalog.domain,catalog.level,catalog.room,catalog.tag,catalog.refs].filter(Boolean).length;
+    return n?'已选 '+n+' 项':'实验室、实验方法、难度与关键操作';
+  }
+  function roomOptions(){
+    const rooms=[...new Set(Object.values(portfolio.entries).map(entryRoom).filter(Boolean))];
+    const n=Object.fromEntries(rooms.map(r=>[r,facetCount("room",r)]));
+    rooms.sort((a,b)=>n[b]-n[a]||roomDisplayName(a).localeCompare(roomDisplayName(b),"zh-CN"));
+    return '<option value="">全部实验室（'+rooms.length+' 间）</option>'+rooms.map(r=>'<option value="'+esc(r)+'"'+(catalog.room===r?' selected':'')+(n[r]?'':' class="op-zero"')+'>'+esc(roomDisplayName(r)+'（'+n[r]+'）')+'</option>').join("");
+  }
+  function methodOptions(){
+    const T=portfolio.catalog.method_tree||[],sel=catalog.category||catalog.domain;
+    const opt=(v,label)=>'<option value="'+esc(v)+'"'+(sel===v?' selected':'')+'>'+esc(label)+'</option>';
+    const range=s=>[s.first&&s.first+(s.last!==s.first?"–"+s.last:""),s.ref_first&&s.ref_first+(s.ref_last!==s.ref_first?"–"+s.ref_last:""),s.paper&&"P01"].filter(Boolean).join(" ");
+    return opt("","全部实验方法")+methodGroups().map(g=>'<optgroup label="'+esc(g.id+". "+g.name)+'">'+opt(g.id,g.id+". "+g.name+"（全部）")+
+      T.filter(x=>g.classes.includes(x.cls)).map(x=>opt(x.cls,x.cls+" "+x.name)+x.subs.map(s=>opt(x.cls+":"+s.sub,"　　"+s.name+"　"+range(s))).join("")).join("")+'</optgroup>').join("");
+  }
+  function refreshFacets(){
+    for(const b of main.querySelectorAll("button[data-level]")){
+      const n=b.querySelector("small");if(n)n.textContent=facetCount("level",b.dataset.level);
+    }
+    for(const b of main.querySelectorAll(".op-tags-filter button[data-tag]")){
+      const n=b.querySelector("small");if(n)n.textContent=facetCount("tag",b.dataset.tag);
+    }
+    const rm=main.querySelector("#op-room");if(rm)rm.innerHTML=roomOptions();
+    const tg=portfolio.libraries?.level_tags?.find(t=>t.id===catalog.tag),rule=main.querySelector("#op-tag-rule");
+    if(rule)rule.innerHTML=tg?'<b>'+esc(tg.name)+'</b>'+esc(tg.rule)+(tg.exec?.length?'。对应执行子任务 '+tg.exec.map(k=>anchor(libHref("exec",k),k)).join("、"):'')+'。':'点选一项只看包含该操作的实验；结果行里的操作标签也可以直接点选。';
+  }
+  function refreshCatalogResults(){
+    main.querySelector("#op-results").innerHTML=catalogResults();
+    for(const el of main.querySelectorAll("[data-tree-count]")){
+      const ids=el.dataset.treeCount.split(" "),n=ids.filter(id=>inScope(portfolio.entries[id])).length;
+      el.textContent=n;
+      el.closest(".op-dir-line")?.classList.toggle("op-dir-muted",!n);
+    }
+    for(const el of main.querySelectorAll(".op-dir-line[data-dir-ids]")){
+      const n=el.dataset.dirIds.split(" ").filter(id=>inScope(portfolio.entries[id])).length;
+      el.classList.toggle("op-dir-muted",!n);
+    }
+    refreshFacets();
+    const summary=main.querySelector("#op-filter-summary");
+    if(summary)summary.textContent=filterSummary();
+  }
+  function catalogView(){
+    const entries=Object.entries(portfolio.entries), ref=cases.find(c=>c.id===portfolio.packages.P.experiment_id);
+    const cards=[{href:"#"+ref.id+"/protocol",label:"参考实验",title:ref.title,img:ref.photo},
+      ...entries.filter(([,e])=>e.pioneer).map(([id,e])=>({href:portHref(id),label:"先锋实验 · "+id,title:e.title,img:pioneerScenes[e.pioneer].image}))];
+    const T=portfolio.libraries?.tiers||[],tierN=label=>entries.filter(([,e])=>scopeOf(e,label)).length;
+    const robotN=tierN(ROBOT_SCOPE),instN=tierN(T[2]),paperN=tierN("论文参考");
+    const heading=libraryHeading("实验清单",robotN+' 项机器人基准实验 · '+instN+' 项仪器编排参考 · '+paperN+' 项论文参考',"assets/orchestration/PMC9222609_titration.jpg","分析化学工站 · 仿真场景");
+    const levels=portfolio.libraries?.levels||[];
+    const levelFilters=levels.length?'<div class="op-facet"><span class="op-facet-label">难度</span><div class="op-filters op-levels" role="group" aria-label="难度">'+
+      [["","全部"],...levels.map(l=>[l.id,l.id+' '+l.name,l.band])].map(([k,v,band],i,all)=>
+        (band&&band!==all[i-1][2]?'<span class="op-band">'+esc(band)+'</span>':'')+
+        '<button type="button" data-level="'+esc(k)+'" aria-pressed="'+(k===catalog.level)+'"'+(k?' title="'+esc(levels.find(l=>l.id===k).rule)+'"':'')+'>'+esc(v)+(k?' <small></small>':'')+'</button>').join("")+'</div></div>':'';
+    const allTags=portfolio.libraries?.level_tags||[];
+    const tagFilters=allTags.length?'<div class="op-facet"><span class="op-facet-label">关键机器人操作</span><div class="op-filters op-tags-filter" role="group" aria-label="关键机器人操作">'+
+      '<button type="button" data-tag="" aria-pressed="'+(!catalog.tag)+'">不限</button>'+
+      allTags.map(t=>'<button type="button" data-tag="'+esc(t.id)+'" aria-pressed="'+(catalog.tag===t.id)+'" title="'+esc(t.rule)+'">'+esc(t.name)+' <small></small></button>').join("")+'</div>'+
+      '<p class="op-facet-note" id="op-tag-rule" aria-live="polite"></p></div>':'';
+    const refsBox='<label class="op-check"><input type="checkbox" id="op-refs"'+(catalog.refs?' checked':'')+'><span>包含参考实验<small>仪器编排参考 '+instN+' 项（R 编号，结果主要由仪器给出）· 论文参考 '+paperN+' 项（P01）</small></span></label>';
+    return heading+catalogTabs("")+'<div class="op-explorer">'+
+      methodTree()+'<section class="oc-panel op-catalog"><div class="op-search-head"><h2><label for="op-find">查找实验</label></h2>'+
+      '<input id="op-find" type="search" placeholder="实验名称、编号（含旧编号）、方法、实验室或操作" value="'+esc(catalog.term)+'"></div>'+
+      '<details class="op-filter-options"'+(matchMedia('(min-width:601px)').matches?' open':'')+'><summary>筛选条件 <small id="op-filter-summary">'+esc(filterSummary())+'</small></summary>'+
+      '<div class="op-selects"><label class="op-picker">实验室<select id="op-room">'+roomOptions()+'</select></label>'+
+      '<label class="op-picker">实验方法<select id="op-method">'+methodOptions()+'</select></label>'+refsBox+'</div>'+
+      levelFilters+tagFilters+'</details><div id="op-results" tabindex="-1">'+catalogResults()+'</div></section></div>'+
+      '<section class="op-pioneer-section"><h2>参考与先锋实验</h2><div class="op-pioneers">'+cards.map(o=>'<a href="'+esc(o.href)+'"><img src="'+esc(o.img)+'" alt=""><div><small>'+esc(o.label)+'</small><strong>'+esc(o.title)+'</strong></div></a>').join("")+'</div></section>';
+  }
+  // Method directory as a text tree: group (A–H) → method class (A1) → method with its experiment numbers.
+  function methodTree(){
+    const T=portfolio.catalog.method_tree||[],G=methodGroups();
+    const lv={};for(const e of Object.values(portfolio.entries))if(e.level)lv[e.level.id]=(lv[e.level.id]||0)+1;
+    const levels=portfolio.libraries?.levels||[];
+    const ids=x=>x.subs.flatMap(s=>s.ids);
+    const count=list=>'<small class="op-dir-n" data-tree-count="'+esc(list.join(" "))+'">'+list.filter(id=>inScope(portfolio.entries[id])).length+'</small>';
+    const span=(a,b)=>a+(b&&b!==a?"–"+b:"");
+    const range=s=>[s.first&&'<b>'+span(s.first,s.last)+'</b>',s.ref_first&&'<i title="仪器编排参考">'+span(s.ref_first,s.ref_last)+'</i>',s.paper&&'<i title="论文参考">P01</i>'].filter(Boolean).join(" ");
+    const pressed=(domain,sub)=>sub===undefined?catalog.domain===domain&&!catalog.category:catalog.category===domain+":"+sub;
+    const line=(cls,pre,domain,sub,label,tail,members)=>'<button type="button" class="op-dir-line '+cls+'" data-domain="'+esc(domain)+'"'+(sub!==undefined?' data-sub="'+esc(sub)+'"':'')+
+      (members?' data-dir-ids="'+esc(members.join(" "))+'"':'')+' aria-pressed="'+pressed(domain,sub)+'"><span class="op-dir-pre" aria-hidden="true">'+pre+'</span><span class="op-dir-name">'+label+'</span>'+tail+'</button>';
+    const totals=G.length+' 个门类 · '+T.length+' 类方法 · '+T.reduce((n,x)=>n+x.subs.length,0)+' 种方法';
+    const body=G.map((g,gi)=>{
+      const lastG=gi===G.length-1,cont=lastG?"   ":"│  ";
+      const classes=T.filter(x=>g.classes.includes(x.cls)),all=classes.flatMap(ids);
+      return line("op-dir-group",lastG?"└─ ":"├─ ",g.id,undefined,'<strong>'+esc(g.id+". "+g.name)+'</strong>',count(all))+
+        classes.map((x,ci)=>{
+          const lastC=ci===classes.length-1,cc=cont+(lastC?"   ":"│  ");
+          return line("op-dir-class",cont+(lastC?"└─ ":"├─ "),x.cls,undefined,esc(x.cls+" "+x.name),count(ids(x)))+
+            x.subs.map((s,si)=>line("op-dir-sub",cc+(si===x.subs.length-1?"└─ ":"├─ "),x.cls,String(s.sub),esc(s.name),'<span class="op-dir-range">'+range(s)+'</span>',s.ids)).join("");
+        }).join("");
+    }).join("");
+    return '<details class="oc-panel op-tree op-dir"'+(matchMedia('(min-width: 801px)').matches?' open':'')+'><summary class="op-directory-head"><strong>实验方法目录</strong><small>'+esc(totals)+'</small></summary>'+
+      '<div class="op-dir-tools"><button type="button" class="op-dir-line op-dir-all" data-domain="" aria-pressed="'+(!catalog.domain)+'"><span class="op-dir-name"><strong>全部实验</strong></span></button>'+
+      '<button type="button" class="op-linkbtn" data-dir-compact aria-pressed="false">只看到方法类</button></div>'+
+      '<div class="op-dir-body" role="group" aria-label="实验方法目录">'+body+'</div>'+
+      '<p class="op-dir-key"><b>A01</b> 机器人基准实验，按门类字母连续编号　<i>R01</i> 仪器编排参考　<i>P01</i> 论文参考<br>数字为当前范围内的实验数；勾选“包含参考实验”后计入参考实验。灰色行只有参考实验。</p>'+
+      (levels.length?'<details class="op-method-key"><summary>难度分级与具身基准如何判定</summary><p>难度分简单、较难、前沿三档五级，按完整方案从 L5 向下匹配（L1 在 L3 之后判定），每个实验列出触发分级的条件。L1 是不构成完整实验流程的基本操作训练。</p><dl class="oc-dl op-levels-def">'+
+        levels.map(l=>prop(levelLabel(l)+"　"+(lv[l.id]||0)+" 项",esc(l.rule))).join("")+'</dl>'+
+        ((portfolio.libraries.level_tags||[]).length?'<p><b>关键机器人操作</b>与难度无关，标出实验包含的高要求机器人操作：'+portfolio.libraries.level_tags.map(t=>esc(t.name+"（"+t.rule+"）")).join("；")+'。</p>':'')+
+        '<p><b>具身基准</b>只统计科学步骤内决定实验结果的机器人操作（'+esc((portfolio.libraries.core_exec||[]).map(k=>k+" "+(portfolio.libraries.exec[k]?.name||"")).join("、"))+'）。这类操作不少于 '+(portfolio.libraries.core_min||3)+' 项且不少于仪器调用次数，或方案中标注了决定测量结果的精密定位与接触操作，即为机器人基准；其中有专用仪器缺口或调用未注明设备与功能的，标为“具身基准·仪器待接入”。其余实验的结果主要由仪器给出，保留为仪器编排参考（R 编号），不计入机器人基准。次数是本库的筛选规则，操作精度须另有实测证据。</p><p>方法术语参考 '+anchor("https://iupac.org/what-we-do/books/orangebook/","IUPAC 分析化学术语")+'。操作时程分级参考 '+anchor("https://arxiv.org/abs/2505.22634","LabUtopia")+'。</p></details>':'')+'</details>';
+  }
+  function rowTitle(r){
+    if(/[\u3400-\u9fff]/.test(r.title))return r.title;
+    const a=r.arguments, named={pick_top:"从上方抓取",pick_side:"从侧面抓取",uncap_hold:"扶稳并开盖",recap_hold:"扶稳并旋紧瓶盖",UNDOCK:"离开泊位",DOCK:"驶入泊位",NAVIGATE_TO:"导航至", "xpr.tare":"天平去皮","xpr.read":"读取天平示值"};
+    const names={pan:"天平秤盘",MnOAc:"乙酸锰",LiOAc:"乙酸锂",NH4OH:"氨水"};
+    const label=value=>Object.hasOwn(names,value)?names[value]:value;
+    if(r.title==="place"&&a.spot)return "将持有物放到"+label(a.spot);
+    const detail=a.src&&a.dst?label(a.src)+" → "+label(a.dst):label(a.obj||a.object||a.spot||"");
+    return (named[r.title]||portfolio.types[r.type].name)+(detail?" · "+displayVal(detail):"");
+  }
+  function ownerData(e){
+    const groups=e.science.map((s,i)=>({key:s.id,title:s.title,num:String(i+1).padStart(2,"0"),accept:s.accept,science:s,rows:[]}));
+    const sup=(e.support_tasks||[]).map(t=>({key:t.id,title:t.title,num:t.id==="ROOM01"?"领料":"清场",accept:t.accept,rows:[]}));
+    groups.unshift(...sup.filter(g=>g.key==="ROOM01"));groups.push(...sup.filter(g=>g.key!=="ROOM01"));
+    const lookup=new Map(groups.map(g=>[g.key,g]));
+    const support={key:"support",title:"物流、清场与待归属的片段",num:"支持",rows:[]};
+    const byId=new Map(), positions=new Map();
+    e.method_plan.instances.forEach((row,i)=>{const assigned=(row.scientific_owners||[]).map(k=>lookup.get(k)).filter(Boolean);for(const group of assigned.length?assigned:[lookup.get(row.owner)||support])group.rows.push(row);byId.set(row.id,row);positions.set(row.id,i+1);});
+    if(support.rows.length){groups.push(support);lookup.set(support.key,support);}
+    return {groups,lookup,support,byId,positions};
+  }
+  function rowOwner(ctx,r){return ctx.lookup.has(r.owner)?r.owner:"support";}
+  function ownerRail(id,ctx,selected,to=k=>routeLink(id,k)){
+    return '<aside class="oc-list oh-rail op-rail"><header><h2>科学子任务</h2></header><div class="oc-scroll">'+ctx.groups.map(g=>'<a class="oh-task" href="'+to(g.key)+'" aria-current="'+(g===selected)+'"><small>'+esc(g.num)+(g.science?.type?' · '+esc(g.science.type+" "+(g.science.type_name||"")):g.science?' / 科学步骤':' · 物流')+'</small><strong>'+esc(g.title)+'</strong></a>').join("")+'</div></aside>';
+  }
+  function ownerPicker(id,groups,key,to){
+    return '<label class="op-picker">科学子任务<select data-op-route>'+groups.map(g=>'<option value="'+esc(to(g.key))+'"'+(g.key===key?' selected':'')+'>'+esc(g.num+"　"+g.title)+'</option>').join("")+'</select></label>';
+  }
+  const reasonLabels={
+    PHYSICAL_WORKFLOW_REQUIRES_SEPARATE_REVIEW:"物理片段待独立复核",
+    ORDERED_PHYSICAL_DECOMPOSITION_REQUIRED:"操作顺序待方法来源确认",
+    PHYSICAL_DECOMPOSITION_REQUIRES_CONFIRMATION:"多步物理分解顺序待方法复核",
+    STEP1_HANDOFF_FRAGMENT_REQUIRED:"待第 1 步交接补齐对应片段与绑定",
+    CONTROLLED_WORKSPACE_QUALIFICATION_REQUIRED:"需手套箱或生物安全柜等受控作业区资格",
+    DEVICE_OR_REGISTERED_FUNCTION_REQUIRED:"缺具名设备或已登记的功能",
+    INSTRUMENT_BINDING_REQUIRED:"仪器实例与已登记功能待绑定",
+    ALTERNATIVE_BINDING_REQUIRED:"候选操作方式待选择",
+    PH_METHOD_FUNCTION_NOT_BOUND_IN_HANDOFF:"交接缺少 pH 功能绑定",
+    MANIPULATED_OBJECT_UNBOUND:"被操作物体待绑定",
+    MANIPULATOR_STATION_MISMATCH:"执行机器人与目标工位未对齐",
+    PHYSICAL_MATERIAL_OR_FIXTURE_BINDING_REQUIRED:"物料或夹具绑定待确认",
+    PROCESS_COMPLETION_OBSERVATION_REQUIRED:"处理完成的观测待绑定",
+    PHYSICAL_PLAN_REQUIRES_QUALIFICATION:"物理流程待核验",
+    MULTI_PRIMITIVE_REFINEMENT_REQUIRED:"复合操作的细分待核验",
+    MEASUREMENT_WITHOUT_SAMPLE:"缺少同一设备内的装样记录",
+    SAMPLE_DEVICE_IDENTITY_UNBOUND:"样品或装载目标待绑定",
+    EXTRACTION_WITHOUT_LOAD:"缺少对应物件的放入记录",
+    DOOR_BINDING_REQUIRED:"门体待绑定",DOOR_OPEN_PRECONDITION_MISSING:"缺少开门记录",
+    LOAD_ACCESS_NOT_OPEN:"装样入口门未处于开启状态",NO_MATCHING_HELD_OBJECT:"缺少匹配的持物前置状态",
+    SWEPT_ROUTE_AND_DOCK_REQUIRE_QUALIFICATION:"底盘扫掠路径与停靠位姿待核验",
+    ROUTE_ENDPOINTS_UNBOUND:"航段端点待绑定",MISSING_OBSERVATION_PRODUCER:"观测来源待绑定"
+  };
+  function releaseNotes(e,g){
+    if(e.method_plan.compact&&portfolio.libraries){
+      const rows=e.method_plan.instances.filter(r=>r.qualification_status&&(!g||r.owner===g.key)),gaps=new Map();
+      for(const r of rows)for(const part of r.qualification_status.split("；"))gaps.set(part,(gaps.get(part)||0)+1);
+      return gaps.size?'<details class="op-source"><summary>资产与仪器缺口（'+gaps.size+' 项，涉及 '+rows.length+' 个执行子任务）</summary><ul>'+[...gaps].map(([k,n])=>'<li>'+esc(k)+' · '+n+' 个执行子任务</li>').join("")+'</ul></details>':'';
+    }
+    const plan=e.method_plan, keys=new Set(g?.science?.segments||[]);
+    const pending=(plan.blocked_source_fragments||[]).filter(b=>!g||keys.has(b.source)||b.source===g.key||plan.scope==="BLOCKED_SOURCE");
+    const history=(plan.archived_refinement||[]).filter(r=>!g||r.owner===g.key);
+    const statusName={ARCHIVED_REFINEMENT:"来源编排",STATION_CHECKPOINT:"原地姿态核对",SIMULATION_EVIDENCE_ONLY:"仿真记录"};
+    const requirements=g?.science?.method_requirements||[];
+    const design=requirements.length?'<details class="op-source"><summary>待与交接对齐的方法要求（'+requirements.length+'）</summary><ul>'+requirements.map(r=>'<li>'+esc(r.title)+' · '+esc(portfolio.types[r.proposed_type]?.name||"操作方式待拆分")+' · '+code(r.legacy_id)+'</li>').join("")+'</ul></details>':'';
+    return design+(pending.length?'<details class="op-source" open><summary>待解决的物理或功能条件（'+pending.length+'）</summary><ul>'+pending.map(b=>'<li>'+code(b.source)+' '+esc(b.title||"保留的来源片段")+' · '+esc(b.reasons.map(v=>reasonLabels[v]||v).join("、"))+'</li>').join("")+'</ul></details>':'')+
+      (history.length?'<details class="op-source"><summary>先锋实验原工站细化记录（'+history.length+'）</summary><ol>'+history.map(r=>'<li>'+code(r.source)+' '+esc(r.title)+' · '+esc(statusName[r.disposition])+(r.type?' · '+esc(portfolio.types[r.type].name):'')+(r.reason?' · '+esc(r.reason):'')+'</li>').join("")+'</ol></details>':'');
+  }
+  function stepLine(id,ctx,row,details){
+    if(row.exec&&portfolio.libraries?.exec[row.exec])return execLine(id,ctx,row,details);
+    const key=rowOwner(ctx,row),type=portfolio.types[row.type],global=ctx.positions.get(row.id);
+    const loaded=ctx.byId.get(row.arguments.load_instance_id);
+    const sample=loaded?'<p class="op-links">装样依据　'+anchor(routeLink(id,rowOwner(ctx,loaded),loaded.id),loaded.id+' · '+rowTitle(loaded))+'</p>':
+      (row.physics_findings||[]).includes("MEASUREMENT_WITHOUT_SAMPLE")?'<p class="op-note">测定阻断　缺少同一台设备的有效装样记录。</p>':'';
+    const a=row.arguments,objs=a.material_bindings?.length?a.obj:"";
+    return '<li class="op-line" data-method-id="'+esc(row.id)+'"><div class="op-row-head"><small class="op-order">'+String(global).padStart(2,"0")+'</small><div><strong>'+esc(rowTitle(row))+'</strong><small>'+esc(className(row.actor))+' · '+esc(type.name)+(row.qualification_status?' · '+esc(row.qualification_status):'')+'</small></div>'+(row.scope==="RECORD_REVIEW"?'':'<a href="'+portHref(id,"scene",key,row.id)+'">看位置</a>')+'</div>'+
+      (row.success?'<p class="op-accept"><b>完成条件</b>'+esc(row.success)+'</p>':'')+(objs?'<p class="op-note">操作对象　'+esc(objs)+(a.dst?' → '+esc(a.dst):'')+'</p>':'')+
+      sample+'<details class="op-expand"'+(details?' open':'')+'><summary>技能与原子操作</summary>'+skillRecipe(type,id,key)+
+      '<p class="op-links">'+anchor(portHref(id,"tasks",row.type,key),"在本实验的类别库查看")+'</p>'+
+      '<details class="op-meta"><summary>参数、前驱与来源</summary><dl class="oc-dl">'+prop("实例 / 源步骤",code(row.id)+" / "+code(row.source))+prop("来源动作",esc(row.title)+" · "+esc(scopes[row.scope]||row.scope))+
+      prop("第 1 步场景初筛",esc((row.step1_scene_status||"")+" · "+(row.difficulty||"")))+
+      prop("本步物理核验",esc((row.physics_findings||[]).map(v=>reasonLabels[v]||v).join("、")||"未发现符号状态冲突"))+
+      prop("交接核验依据",esc([...(row.step1_reasons||[]),...(row.source_local_reasons||[])].join("、")))+
+      prop("执行前驱",row.predecessors.map(k=>{const prior=ctx.byId.get(k);return prior?anchor(routeLink(id,rowOwner(ctx,prior),k),k):code(k);}).join("、")||"实验入口")+
+      Object.entries(row.arguments).map(([k,v])=>prop(argNames[k]||k,esc(displayVal(v)))).join("")+
+      prop("执行所需绑定",esc(portfolio.binding_requirements[row.actor].join("、")))+prop("状态未知时",esc(row.on_unknown==="HALT_AND_RECONCILE_LEDGER"?"暂停并核对账本":"等待观测"))+'</dl></details></details></li>';
+  }
+  function execLine(id,ctx,row,details){
+    const key=rowOwner(ctx,row),global=ctx.positions.get(row.id),a=row.arguments,d=portfolio.libraries.exec[row.exec];
+    const obj=a.obj&&row.actor!=="mobile"?esc(a.obj)+(a.dst?' → '+esc(a.dst):''):'';
+    const loaded=ctx.byId.get(a.load_instance_id);
+    const legs=(a.proposed_legs||[]).map(l=>l.map(locationLabel).join(" → ")).join("、");
+    const params=[["工位",a.station&&a.station!=="parked"?a.station:""],["航段",legs],["仪器",a.device_asset_id],["容器",a.labware?.join("、")],["来源",a.src],["说明",a.source_detail],["待补",row.qualification_status]].filter(([,v])=>v);
+    return '<li class="op-line op-k'+(row.actor==="mobile"?"M":d.klass)+'" data-method-id="'+esc(row.id)+'"><details class="op-expand"'+(details?' open':'')+'><summary class="op-row-head"><small class="op-order">'+String(global).padStart(2,"0")+'</small><div><strong>'+esc(row.title)+'</strong><small>'+execChip(row.exec)+(obj?'<span class="op-obj">'+obj+'</span>':'')+'</small></div><a href="'+portHref(id,"scene",key,row.id)+'">位置</a></summary>'+
+      '<div class="op-linebody"><p class="op-accept"><b>完成条件</b>'+esc(row.success)+'</p>'+
+      (loaded?'<p class="op-note">测定的样品由第 '+ctx.positions.get(loaded.id)+' 项 '+anchor(routeLink(id,rowOwner(ctx,loaded),loaded.id),loaded.title)+' 装入</p>':'')+
+      execRecipe(row.exec)+(params.length?'<dl class="oc-dl op-params">'+params.map(([k,v])=>prop(k,esc(displayVal(v)))).join("")+'</dl>':'')+'</div></details></li>';
+  }
+  function execLines(id,ctx,rows,rid){
+    // runs of three or more generated logistics moves of the same kind (fetching or returning materials) fold into one line
+    const out=[];let i=0;
+    while(i<rows.length){
+      const r=rows[i];let j=i;
+      if(!r.ref&&/^ROOM0/.test(r.owner)&&r.exec==="E02")while(j+1<rows.length&&!rows[j+1].ref&&rows[j+1].owner===r.owner&&rows[j+1].exec==="E02"&&rows[j+1].arguments.dst===r.arguments.dst&&rows[j+1].arguments.station===r.arguments.station)j++;
+      if(j-i>=2&&!rows.slice(i,j+1).some(x=>x.id===rid)){
+        const run=rows.slice(i,j+1),first=ctx.positions.get(run[0].id),last=ctx.positions.get(run.at(-1).id);
+        out.push('<li class="op-line op-kE op-run"><details class="op-expand"><summary class="op-row-head"><small class="op-order">'+String(first).padStart(2,"0")+'–'+String(last).padStart(2,"0")+'</small><div><strong>'+esc((r.arguments.dst==="移动平台托盘"?"逐件移到移动平台托盘":"逐件移到 "+(r.arguments.dst||""))+"（"+run.length+" 件）")+'</strong><small>'+execChip("E02")+'<span class="op-obj">'+esc(run.map(x=>x.arguments.obj).join("、"))+'</span></small></div><span></span></summary><ol class="op-lines">'+run.map(x=>execLine(id,ctx,x,false)).join("")+'</ol></details></li>');
+        i=j+1;continue;
+      }
+      out.push(stepLine(id,ctx,r,r.id===rid));i++;
+    }
+    return out.join("");
+  }
+  function atomTokens(skill){
+    return skill.pattern.flatMap(token=>token==="@route"?skill.variable_sequence.one_or_more:[token]);
+  }
+  function skillRecipe(type,id,owner){
+    if(type.direct_operations?.length)return '<p>直接原子操作　'+type.direct_operations.map(t=>{const [k,v]=t.split(":");return anchor(portHref(id,"atoms",k,owner),portfolio.operations[k].title)+(v?" · "+esc(variants[v]||v):"");}).join(" → ")+'</p>';
+    return '<ol class="op-skills">'+type.skill_ids.map(k=>{
+      const s=portfolio.skills[k];
+      const atoms=atomTokens(s).map(token=>{const [key,variant]=token.split(":"),v=variant||type.operation_parameters?.[key];return anchor(portHref(id,"atoms",key,owner),portfolio.operations[key].title)+(v?'（'+esc(variants[v]||v)+'）':'');});
+      return '<li><strong>'+anchor(libHref("skills"),s.title)+'</strong><small>'+(s.variable_sequence?'按绑定航段选择 · '+atoms.join(" / "):atoms.join(" → "))+'</small></li>';
+    }).join("")+'</ol>';
+  }
+  function relatedSupport(ctx,g){
+    if(!g.science||!ctx.support.rows.length)return [];
+    const support=new Set(ctx.support.rows.map(r=>r.id)), ids=new Set();
+    // Trace only contiguous support predecessors at the boundary of this scientific task.
+    const queue=g.rows.flatMap(r=>r.predecessors);
+    while(queue.length){const k=queue.pop();if(!support.has(k)||ids.has(k))continue;ids.add(k);queue.push(...ctx.byId.get(k).predecessors);}
+    return ctx.support.rows.filter(r=>ids.has(r.id));
+  }
+  function rowClassOf(r){return r.actor==="mobile"?"M":portfolio.libraries?.exec[r.exec]?.klass||"A";}
+  function executionView(id,e,ctx,g,rid){
+    if(e.method_plan.compact&&portfolio.libraries){
+      const n={E:0,I:0,A:0,M:0};g.rows.forEach(r=>n[rowClassOf(r)]++);
+      const activeCls=(portfolioExecClassFilter&&n[portfolioExecClassFilter]>0)?portfolioExecClassFilter:"";
+      const visible=activeCls?g.rows.filter(r=>rowClassOf(r)===activeCls):g.rows;
+      const clsBar='<div class="op-step-toolbar"><nav class="ox-switch" aria-label="执行类别筛选">'+
+        [["","全部",g.rows.length],...[["E","具身"],["I","仪器"],["A","分析"],["M","移动"]].filter(([k])=>n[k]).map(([k,v])=>[k,v,n[k]])].map(([k,lbl,cnt])=>
+          '<button type="button" class="oc-button" data-exec-class="'+k+'" aria-pressed="'+(activeCls===k)+'">'+esc(lbl)+' '+cnt+'</button>').join("")+'</nav>'+
+        '<button type="button" class="oc-button op-expand-toggle" data-toggle-all-steps="open">展开全部</button></div>';
+      const s=g.science;
+      return '<div class="oc-columns oh-plan op-plan">'+ownerRail(id,ctx,g)+'<article class="oc-panel op-detail">'+
+        '<div class="op-mobile-picker">'+ownerPicker(id,ctx.groups,g.key,k=>routeLink(id,k))+'</div><small class="op-overline">'+(s?'科学子任务 '+g.num+' / '+e.science.length:'物流与清场')+'</small><h2>'+esc(g.title)+'</h2>'+
+        (s?.type?'<p>'+sciChip(s)+'</p>':'')+(g.accept?'<p class="op-accept"><b>完成条件</b>'+esc(g.accept)+'</p>':'')+
+        (s&&(s.inputs||s.output)?'<dl class="oc-dl op-io">'+(s.inputs?prop("输入",esc(s.inputs)):'')+(s.output?prop("产物",esc(s.output)):'')+'</dl>':'')+
+        releaseNotes(e,g)+
+        '<div class="op-list-head"><h3>执行子任务</h3><small>'+visible.length+' / '+g.rows.length+' 项 · 序号为全程顺序</small></div>'+clsBar+
+        '<ol class="op-lines">'+execLines(id,ctx,visible,rid)+'</ol></article></div>';
+    }
+    const attached=relatedSupport(ctx,g), candidates=(g.science?.segments||[]).map(k=>e.candidates?.[k]).filter(Boolean);
+    const stdMode=portfolioStandardFilter;
+    const isEmbodied=r=>r.actor==="embodied";
+    const visible=g.rows.filter(r=>!stdMode||(stdMode==="embodied"?isEmbodied(r):!isEmbodied(r)));
+    const embN=g.rows.filter(isEmbodied).length, agN=g.rows.length-embN;
+    const stdBar='<nav class="ox-switch" aria-label="执行标准">'+[["","全部",g.rows.length],["embodied","机器人具身操作",embN],["agent","Agent 调度",agN]].map(([k,lbl,n])=>
+      '<button type="button" class="oc-button" data-pstd="'+k+'" aria-pressed="'+(stdMode===k)+'">'+esc(lbl)+' '+n+'</button>').join("")+'</nav>';
+    const groupRows=visible.map(r=>stepLine(id,ctx,r,r.id===rid)).join("");
+    const repeat=(e.method_plan.repeat_groups||[]).filter(v=>v.owner===g.key).map(v=>'<p class="op-note">逐项重复 · '+esc(v.for_each)+'（'+code(v.body[0])+' 至 '+code(v.body.at(-1))+'）</p>').join("");
+    return '<div class="oc-columns oh-plan op-plan">'+ownerRail(id,ctx,g)+'<article class="oc-panel op-detail">'+
+      '<div class="op-mobile-picker">'+ownerPicker(id,ctx.groups,g.key,k=>routeLink(id,k))+'</div><small class="op-overline">'+(g.science?'科学步骤 '+g.num+' / '+e.science.length:'场景支持')+'</small><h2>'+esc(g.title)+'</h2>'+
+      (g.accept?'<p class="op-accept"><b>完成条件</b>'+esc(g.accept)+'</p>':'')+
+      '<div class="op-list-head"><h3>有序执行子任务</h3><small>'+visible.length+' / '+g.rows.length+' 项 · 全程序号</small></div>'+stdBar+repeat+releaseNotes(e,g)+
+      (attached.length?'<details class="op-support"><summary>关联的前置物流与交接（'+attached.length+'）</summary><ul>'+attached.map(r=>'<li>'+anchor(routeLink(id,"support",r.id),ctx.positions.get(r.id)+" · "+rowTitle(r))+'</li>').join("")+'</ul></details>':'')+
+      (visible.length?'<ol class="op-lines">'+groupRows+'</ol>':'<p class="op-empty">当前执行标准下无此步骤实例，可切换“全部”查看。</p>')+
+      (candidates.length||g.science?.gap?'<details class="op-source"><summary>来源交接与待核验项</summary>'+ (g.science.gap?'<p>'+esc(g.science.gap)+'</p>':'')+
+        '<ul>'+candidates.map(c=>'<li>'+esc(c.title)+' · '+esc(className(c.actor))+'</li>').join("")+'</ul></details>':'')+
+      '</article></div>';
+  }
+  // Experiment-level safety summary: hazards, phase constraints counted over the plan, temporal rules (with plan-check results), biosafety and waste streams.
+  function experimentSafety(id,e){
+    const sf=e.safety,L=portfolio.libraries;if(!sf||!L?.safety)return "";
+    const S=L.safety,rules=portfolio.safety_checks?.rules||[];
+    const ruleState=t=>{const r=rules.find(v=>v.id===t);if(!r||r.check==="runtime")return '<small class="ls-run">执行时监测</small>';return (r.failed||[]).includes(id)?'<small class="ls-fail">编排检查未通过</small>':'<small class="ls-pass">编排检查通过</small>';};
+    const row=(label,html)=>html?'<dt>'+esc(label)+'</dt><dd>'+html+'</dd>':'';
+    const failed=rules.filter(r=>(r.failed||[]).includes(id));
+    const waste=Object.entries(sf.waste||{});
+    return '<details class="op-safety"'+(failed.length||sf.bio?' open':'')+'><summary><b>安全要求</b>'+(sf.hazards.length?sf.hazards.map(h=>esc(S.hazards[h]?.name||h)).join("、"):'未识别出化学或生物危害')+(sf.bio?' · 生物安全':'')+(failed.length?' · <span class="ls-fail">'+failed.length+' 条时序规则待补</span>':'')+'</summary><dl>'+
+      row("物理约束",sf.constraints.map(([c,n])=>'<span class="lt-rule">'+cChip(c)+esc(S.constraints[c]?.name||c)+' <small>'+n+' 步</small></span>').join(""))+
+      row("高风险执行子任务",sf.high_risk.map(k=>anchor(libHref("exec",k),k+" "+(L.exec[k]?.name||""))).join("、"))+
+      row("时序规则",sf.temporal.map(t=>'<span class="lt-rule">'+tChip(t)+esc(S.temporal[t]?.name||t)+' '+ruleState(t)+'</span>').join(""))+
+      row("生物安全控制",sf.bio_controls.map(b=>'<span class="lt-rule">'+bChip(b)+esc(S.bio[b]?.name||b)+'</span>').join(""))+
+      row("废物流",waste.map(([k,n])=>anchor(libHref("exec",k),k+" "+(L.exec[k]?.name||""))+' <small>×'+n+'</small>').join("　"))+
+      '</dl>'+(failed.length?'<p class="op-note ls-fail">'+failed.map(r=>esc(r.id+" "+(S.temporal[r.id]?.name||"")+"："+(r.note||""))).join("；")+'</p>':'')+'<p class="op-note">'+anchor(libHref("safety"),"安全体系说明 ›")+'</p></details>';
+  }
+  function protocolPage(id,e,ctx){
+    const m=e.method_plan,inputs=displayVal(m.entry_inputs||"")||displayVal(m.external_inputs||"");
+    const c=portfolio.catalog.classes[id];
+    const lv=e.level,em=e.embodied;
+    return '<article class="oc-panel op-protocol">'+(m.compact?'':'<small class="op-overline">'+esc(c.method?c.method.no+" · "+c.method.group+" / "+c.method.cls_name+" / "+c.method.sub_name:c.group+" / "+c.name)+'</small>')+'<h2>实验方案</h2>'+
+      (lv&&!m.compact?'<p class="op-badges"><b class="op-level op-'+esc(lv.id)+'">'+esc(levelLabel(lv))+'</b><small>'+esc(lv.why.join("、"))+'</small>'+
+        (em?'<small>具身操作 '+em.embodied+' 项（'+em.kinds.length+' 类），占 '+Math.round(em.share*100)+'%'+(em.ok?'':' · 仪器主导')+'</small>':'')+'</p>'+(em?.note?'<p class="op-note">'+esc(em.note)+'</p>':''):'')+
+      (c.purpose?'<p>'+esc(c.purpose)+'</p>':'')+(c.source?.startsWith("https://")?'<p>'+anchor(c.source,"方法来源")+'</p>':'')+(inputs?'<p class="op-accept"><b>实验输入</b>'+esc(inputs)+'</p>':'')+
+      juiceBlock(e)+experimentSafety(id,e)+'<ol class="op-goals">'+e.science.map((g,i)=>{
+        const deps=(m.scientific_dependencies?.[g.id]||[]).map(k=>ctx.lookup.get(k)?.num||k);
+        const note=portfolio.catalog.notes[g.id];
+        const io=(g.inputs?'<p class="op-note"><b>输入</b>　'+esc(g.inputs)+'</p>':'')+(g.output?'<p class="op-note"><b>产物</b>　'+esc(g.output)+'</p>':'');
+        return '<li><small>'+String(i+1).padStart(2,"0")+'</small><div>'+anchor(routeLink(id,g.id),g.title)+(g.type?' '+sciChip(g):'')+'<p>'+esc(g.accept)+'</p>'+io+(note?'<p class="op-note">'+esc(note)+'</p>':'')+(deps.length?'<small>前序科学步骤 '+esc(deps.join("、"))+'</small>':'')+'</div></li>';
+      }).join("")+'</ol>'+releaseNotes(e)+'<details><summary>来源与核验记录</summary>'+evidencePage(id,e)+'</details></article>';
+  }
+  const juiceChecks={sci_io:"科学步骤均有输入与产物",science_covered:"每个科学步骤都有执行子任务",step_success:"每个执行子任务都有完成条件",bindings:"具身操作均绑定物料与容器",logistics_storage:"从储存位领料",return_cleanup:"归还、废液处置与清场",legs_valid:"航段首尾相接且端点已登记",load_before_measure:"测定前已装样",physical:"含机器人具身操作",library_typed:"科学步骤及执行动作均有库类型"};
+  const roleNames={sample:"试样",standard:"标准",reagent:"试剂",solvent:"溶剂",titrant:"滴定剂",buffer:"缓冲液",indicator:"指示剂",gas:"气体",solid:"固体",labware:"器皿",tool:"工具",consumable:"耗材",biological:"生物材料",medium:"培养基"};
+  function juiceBlock(e){
+    const j=e.juice;if(!j)return "";
+    const home=h=>h==="storage"?"储存位":h==="instrument"?"仪器内":h.replace(/^station:/,"")+" 工位";
+    const ok=Object.values(j.check).every(Boolean);
+    const review=j.method_review;
+    const comparison=review?'<section class="op-source"><h3>方法变更核对</h3><dl class="oc-dl">'+prop("原卡方案",esc(review.original))+prop("本卡方案",esc(review.change))+prop("执行条件",esc(review.condition))+'</dl>'+anchor(review.source,"方法核对资料")+'</section>':"";
+    return comparison+(j.start_state?'<p class="op-accept"><b>题设初态</b>'+esc(j.start_state)+'</p>':'')+(j.notes?'<p class="op-note">'+esc(j.notes)+'</p>':'')+
+      '<details class="op-source"'+(ok?'':' open')+'><summary>参考实验标准核对 · '+(ok?'全部满足':'待补 '+Object.values(j.check).filter(v=>!v).length+' 项')+'</summary><ul>'+
+      Object.entries(j.check).map(([k,v])=>'<li>'+(v?'✓ ':'✗ ')+esc(juiceChecks[k]||k)+'</li>').join("")+'</ul></details>'+
+      '<details class="op-source"><summary>物料与器皿（'+j.materials.length+'）</summary><table class="op-mattable"><thead><tr><th>名称</th><th>类别</th><th>用量</th><th>容器</th><th>初始位置</th></tr></thead><tbody>'+
+      j.materials.map(m=>'<tr><td>'+esc(m.name)+'</td><td>'+esc(roleNames[m.role]||m.role)+'</td><td>'+esc(m.amount)+'</td><td>'+esc(m.container.startsWith("MISSING:")?"缺资产："+m.container.slice(8):m.container)+'</td><td>'+esc(home(m.home))+'</td></tr>').join("")+'</tbody></table></details>';
+  }
+  function portfolioHierarchy(id,e,ctx,g,selected){
+    const to=(key,row)=>portHref(id,"hierarchy",key,row);
+    if(e.method_plan.compact&&portfolio.libraries){
+      const row=g.rows.find(r=>r.id===selected)||g.rows[0],d=row&&portfolio.libraries.exec[row.exec];
+      const options=g.rows.map(r=>'<option value="'+to(g.key,r.id)+'"'+(r===row?' selected':'')+'>'+esc(ctx.positions.get(r.id)+" · "+r.title)+'</option>').join("");
+      return '<div class="oc-columns oh-plan op-plan">'+ownerRail(id,ctx,g,to)+'<article class="oc-panel op-detail op-hierarchy"><div class="op-mobile-picker">'+ownerPicker(id,ctx.groups,g.key,to)+'</div>'+
+        (row?'<label class="op-picker">执行子任务（'+g.rows.length+'）<select data-op-route>'+options+'</select></label><ol class="op-chain">'+
+          '<li><small>实验 · '+esc(expNo(id))+' · '+esc(e.level?.id||"")+' '+esc(e.level?.name||"")+'</small><strong>'+esc(e.title)+'</strong></li>'+
+          '<li><small>科学子任务'+(g.science?.type?' · '+anchor(libHref("science",g.science.type),g.science.type+" "+(g.science.type_name||"")):' · 物流与清场')+'</small><strong>'+esc(g.title)+'</strong></li>'+
+          '<li><small>执行子任务 · '+anchor(libHref("exec",row.exec),row.exec+" "+d.name)+' · '+esc(KLASS[d.klass])+'</small><strong>'+esc(row.title)+'</strong><p class="op-note">'+esc(row.success)+'</p></li>'+
+          '<li><small>组合技能 → 原子操作</small>'+execRecipe(row.exec)+'</li></ol>'+
+          '<div class="op-links">'+anchor(routeLink(id,g.key,row.id),"在执行编排中查看")+'</div>':'<p>此步骤没有执行子任务。</p>')+'</article></div>';
+    }
+    const options=g.rows.map(r=>'<option value="'+to(g.key,r.id)+'"'+(r.id===selected?' selected':'')+'>'+esc(ctx.positions.get(r.id)+" · "+rowTitle(r))+'</option>').join("");
+    const row=g.rows.find(r=>r.id===selected)||g.rows[0];
+    const type=row&&portfolio.types[row.type];
+    return '<div class="oc-columns oh-plan op-plan">'+ownerRail(id,ctx,g,to)+'<article class="oc-panel op-detail op-hierarchy"><div class="op-mobile-picker">'+ownerPicker(id,ctx.groups,g.key,to)+'</div>'+
+      '<small class="op-overline">'+esc(e.title)+' / '+(g.science?"科学子任务":"场景支持")+'</small><h2>'+esc(g.title)+'</h2>'+(g.accept?'<p class="op-accept"><b>完成条件</b>'+esc(g.accept)+'</p>':'')+
+      (row?'<label class="op-picker">执行子任务（'+g.rows.length+'）<select data-op-route>'+options+'</select></label><h3>'+esc(rowTitle(row))+'</h3><p>'+anchor(portHref(id,"tasks",row.type,g.key),type.name)+' · '+esc(className(row.actor))+' · '+code(row.id)+'</p>'+
+      '<h3>组合技能与原子操作</h3>'+skillRecipe(type,id,g.key)+'<div class="op-links">'+anchor(routeLink(id,g.key,row.id),"查看执行条件与前驱")+'</div>':'<p>执行子任务待绑定。</p>')+releaseNotes(e,g)+'</article></div>';
+  }
+  function fullOrder(id,e,ctx){
+    const all=e.method_plan.instances;
+    const compact=!!(e.method_plan.compact&&portfolio.libraries);
+    const n={E:0,I:0,A:0,M:0};
+    if(compact)all.forEach(r=>n[rowClassOf(r)]++);
+    const activeCls=(compact&&portfolioExecClassFilter&&n[portfolioExecClassFilter]>0)?portfolioExecClassFilter:"";
+    const q=portfolioOrderQuery.trim().toLowerCase();
+    const clsBar=compact?'<nav class="ox-switch" aria-label="全程执行类别筛选">'+
+      [["","全部",all.length],...[["E","具身"],["I","仪器"],["A","分析"],["M","移动"]].filter(([k])=>n[k]).map(([k,v])=>[k,v,n[k]])].map(([k,lbl,cnt])=>
+        '<button type="button" class="oc-button" data-exec-class="'+k+'" aria-pressed="'+(activeCls===k)+'">'+esc(lbl)+' '+cnt+'</button>').join("")+'</nav>':'';
+    const rowsHtml=all.map((r,idx)=>{
+      const key=rowOwner(ctx,r), grpTitle=ctx.lookup.get(key).title, cls=compact?rowClassOf(r):"";
+      const hay=[idx+1,r.id,rowTitle(r),r.exec||"",r.arguments?.device_asset_id||"",r.arguments?.obj||"",r.arguments?.station||"",grpTitle].join(" ").toLowerCase();
+      const hidden=(activeCls&&cls!==activeCls)||(q&&!hay.includes(q));
+      return '<li value="'+(idx+1)+'" data-oq="'+esc(hay)+'" data-ocls="'+esc(cls)+'"'+(hidden?' hidden':'')+'>'+anchor(routeLink(id,key,r.id),rowTitle(r))+'<small>'+(r.exec?execChip(r.exec)+' ':'')+esc(grpTitle+(r.exec?"":" · "+className(r.actor)))+'</small></li>';
+    }).join("");
+    const shownCount=all.filter((r,idx)=>{
+      const key=rowOwner(ctx,r), grpTitle=ctx.lookup.get(key).title, cls=compact?rowClassOf(r):"";
+      const hay=[idx+1,r.id,rowTitle(r),r.exec||"",r.arguments?.device_asset_id||"",r.arguments?.obj||"",r.arguments?.station||"",grpTitle].join(" ").toLowerCase();
+      return !(activeCls&&cls!==activeCls)&&(!q||hay.includes(q));
+    }).length;
+    return '<article class="oc-panel"><div class="op-list-head"><h2>全程执行顺序</h2><small id="op-order-count">'+shownCount+' / '+ctx.byId.size+' 项</small></div>'+
+      '<div class="op-step-toolbar">'+clsBar+'<input type="search" id="op-order-q" class="or-step-search" placeholder="筛选步骤、仪器、物料或科学任务" value="'+esc(portfolioOrderQuery)+'" aria-label="筛选全程步骤"></div>'+
+      '<ol class="op-order-list" id="op-order-list">'+rowsHtml+'</ol></article>';
+  }
+  function locationData(row,id){
+    const a=row.arguments, legs=a.proposed_legs||[];
+    const handoff=portfolio.catalog.handoffs[id]?.[a.source_segment];
+    const station=a.station||a.source_station||(!(a.route_requirement||a.station_requirement||id==="F01.1")&&handoff?.station)||"";
+    const end=legs.length?legs.at(-1).at(-1):station||(row.actor==="mobile"?a.object:"");
+    return {legs,end,start:legs[0]?.[0],station,requirement:a.route_requirement||a.station_requirement};
+  }
+  function locationLabel(v){return String(pretty(v==="parked"?"初始停靠位":v));}
+  let vanguardRequest;
+  const roomRequests=new Map();
+  function getRoomFile(path){
+    return fetch(path).then(response=>{if(!response.ok)throw Error(path);return response.json();});
+  }
+  function workcellMap(room,scene,selected,track=[],body){
+    const [[xmin,,zmin],[xmax,,zmax]]=room.bounds;
+    const unit=650/(xmax-xmin),w=650,h=(zmax-zmin)*unit;
+    const x=v=>(v-xmin)*unit,y=v=>(v-zmin)*unit;
+    const rects=room.instances.filter(o=>o.box&&o.p&&o.q&&o.box[0]>.38&&o.box[2]>.36).map(o=>{
+      const [qx,qy,qz,qw]=o.q, angle=-Math.atan2(2*(qw*qy+qx*qz),1-2*(qy*qy+qz*qz))*180/Math.PI;
+      const rw=o.box[0]*unit,rh=o.box[2]*unit;
+      return '<rect transform="translate('+x(o.p[0])+' '+y(o.p[2])+') rotate('+angle+')" x="'+(-rw/2)+'" y="'+(-rh/2)+'" width="'+rw+'" height="'+rh+'"><title>'+esc(o.name)+'</title></rect>';
+    });
+    const dots=scene.added.filter(a=>Array.isArray(a.pos)).map(a=>'<circle cx="'+x(a.pos[0])+'" cy="'+y(-a.pos[1])+'" r="3"><title>'+esc(a.name)+'</title></circle>');
+    const pins=[...scene.stations].sort((a,b)=>Number(a.id===selected)-Number(b.id===selected)).map(st=>{
+      const chosen=st.id===selected;
+      return '<g class="op-pin'+(chosen?' current':'')+'" transform="translate('+x(st.pos[0])+' '+y(-st.pos[1])+')"><title>'+esc(st.id+" · "+st.yaw_deg+"°")+'</title>'+(chosen?'<circle class="op-halo" r="13"/>':'')+'<path transform="rotate('+(-st.yaw_deg)+')" d="M9 0 L-5 -5 L-3 0 L-5 5 Z"/>'+(chosen?'<text x="'+(x(st.pos[0])>w-100?-12:12)+'" y="-8" text-anchor="'+(x(st.pos[0])>w-100?'end':'start')+'">'+esc(st.id)+'</text>':'')+'</g>';
+    });
+    const route=track.length?'<polyline class="op-route-path" points="'+track.map(p=>x(p[0])+","+y(-p[1])).join(" ")+'"/><g class="op-route-body" data-route-body><rect x="'+(-body[0]*unit/2)+'" y="'+(-body[1]*unit/2)+'" width="'+body[0]*unit+'" height="'+body[1]*unit+'"/><path d="M-4 -3 L5 0 L-4 3 Z"/></g>':'';
+    return '<svg viewBox="0 0 '+w+' '+h+'" role="img" aria-label="'+esc("场景登记平面图"+(selected?" · "+selected:""))+'" data-xmin="'+xmin+'" data-zmin="'+zmin+'" data-scale="'+unit+'"><g class="op-fixtures">'+rects.join("")+'</g><g class="op-materials">'+dots.join("")+'</g>'+pins.join("")+route+'</svg>';
+  }
+  const routeStatuses={STATIC_LAYOUT_CANDIDATE:"静态布局候选路线，车体净距下界 5 cm",SAME_STATION:"同一工位，无跨工位航段",STATION_PRECHECK_FAILED:"起点或终点的车体容纳或通道初筛未通过",ENDPOINT_UNBOUND:"起点或终点位姿待绑定",CHASSIS_UNBOUND:"移动机器人型号或车体尺寸待绑定",ENDPOINT_ENVELOPE:"端点进退空间不足，未生成路线",NO_CLEAR_CORRIDOR:"尚未找到满足净距的通道"};
+  function catalogLeg(scene,from,to){
+    return portfolio.catalog.routes[scene]?.routes.find(r=>r.start===from&&r.end===to);
+  }
+  async function loadCatalogRoom(sceneId,station){
+    const panel=main.querySelector("[data-catalog-room]"), registered=portfolio.catalog.rooms[sceneId];
+    if(!panel||!registered)return;
+    try{
+      const path="assets/scenes/"+encodeURIComponent(sceneId)+"/room.json";
+      if(!roomRequests.has(path))roomRequests.set(path,getRoomFile(path).catch(err=>{roomRequests.delete(path);throw err;}));
+      const room=await roomRequests.get(path);
+      if(!panel.isConnected)return;
+      const stations=Object.entries(registered).filter(([,s])=>s.pos?.length===2&&Number.isFinite(s.yaw_deg)).map(([id,s])=>({id,...s}));
+      const materials=room.instances.filter(o=>Array.isArray(o.p)&&o.p[1]>.3&&o.box&&o.box[0]<.30&&o.box[2]<.30).map(o=>({name:o.name,pos:[o.p[0],-o.p[2]]}));
+      const pose=stations.find(s=>s.id===station);
+      const plan=portfolio.catalog.routes[sceneId],leg=catalogLeg(sceneId,panel.dataset.from,panel.dataset.to),track=leg?.poses||[];
+      panel.innerHTML=workcellMap(room,{added:materials,stations},station,track,plan?.chassis_xy_m)+'<figcaption>'+esc(pose?pose.id+" · X "+pose.pos[0]+" m · Y "+pose.pos[1]+" m · 朝向 "+pose.yaw_deg+"°":sceneId+(track.length?" · "+locationLabel(station):" · "+(station?"该工位的泊位位姿待绑定":"所选任务尚无登记泊位")))+
+        '<small>箭头为房间档案的候选站位，圆点为场景中的小型物件。'+(pose?.fits===false?"该站位未通过车体容纳初筛。":pose?.aisle===false?"该站位的通道初筛未通过。":"")+'</small></figcaption>';
+      if(track.length){
+        panel.insertAdjacentHTML("beforeend",'<div class="op-pose"><label>查看路线位姿 <input type="range" min="0" max="'+(track.length-1)+'" value="0"></label><output aria-live="polite"></output></div>');
+        const slider=panel.querySelector("input"),svg=panel.querySelector("svg"),body=panel.querySelector("[data-route-body]");
+        function move(){
+          const i=Number(slider.value),[x,y,yaw]=track[i],scale=Number(svg.dataset.scale);
+          body.setAttribute("transform","translate("+((x-Number(svg.dataset.xmin))*scale)+" "+((-y-Number(svg.dataset.zmin))*scale)+") rotate("+(-yaw)+")");
+          panel.querySelector("output").textContent=(i+1)+" / "+track.length+" · X "+x.toFixed(2)+" m · Y "+y.toFixed(2)+" m · 朝向 "+yaw.toFixed(1)+"°";
+        }
+        slider.oninput=move;move();
+      }
+    }catch(_){if(panel.isConnected)panel.textContent="场景平面图暂时无法加载。";}
+  }
+  function experimentLegs(id,e,ctx){
+    const mobile=e.method_plan.instances.filter(r=>r.actor==="mobile");
+    if(!mobile.length)return '<p class="op-note">本实验计划没有移动子任务。</p>';
+    return '<details class="op-source"><summary>全实验移动顺序（'+mobile.length+' 项）</summary><ol>'+mobile.map(r=>{
+      const l=locationData(r,id);
+      const path=l.legs.map(pair=>pair.map(locationLabel).join(" → ")).join("、")||l.requirement||l.end||r.arguments.source_detail||"起终点待绑定";
+      const status=l.legs.map(([a,b])=>routeStatuses[catalogLeg(e.scene,a,b)?.status]).filter(Boolean);
+      return '<li>'+anchor(portHref(id,"scene",rowOwner(ctx,r),r.id),rowTitle(r))+' · '+esc(path)+(status.length?' · '+esc(status.join("、")):'')+'</li>';
+    }).join("")+'</ol></details>';
+  }
+  async function loadWorkbenchRoom(pioneer,station){
+    const panel=main.querySelector("[data-workcell-map]");
+    if(!panel)return;
+    try{
+      vanguardRequest??=getRoomFile("data/vanguard.json").catch(err=>{vanguardRequest=null;throw err;});
+      const exp=(await vanguardRequest).experiments.find(e=>e.experiment===pioneer);
+      const scene=exp?.live?.scene3d;
+      if(!scene||scene.frame!=="usd_zup")return;
+      if(!roomRequests.has(pioneer))roomRequests.set(pioneer,getRoomFile("assets/vanguard/"+pioneer+"/room.json").catch(err=>{roomRequests.delete(pioneer);throw err;}));
+      const room=await roomRequests.get(pioneer);
+      if(!panel.isConnected)return;
+      const pose=scene.stations.find(s=>s.id===station),area=exp.areas?.find(a=>a.id===station);
+      panel.innerHTML=workcellMap(room,scene,station)+'<figcaption>'+esc(pose?pose.id+" · X "+pose.pos[0]+" m · Y "+pose.pos[1]+" m · 朝向 "+pose.yaw_deg+"°"+(area?" · "+area.name:""):station?station+" 的坐标待绑定":"此片段未登记独立坐标")+'<small>箭头为登记泊位及朝向，圆点为场景物料初始位置。</small></figcaption>';
+    }catch(_){/* The existing room image remains available if a source is offline. */}
+  }
+  function traceScene(id,e,ctx,g,rid){
+    const recordOnly=e.method_plan.scope==="RECORD_REVIEW";
+    if(e.method_plan.scope==="BLOCKED_SOURCE")return '<article class="oc-panel op-scene"><h2>场景与路线</h2><p>物理流程待复核，正式计分为 0。</p>'+releaseNotes(e)+'</article>';
+    if(recordOnly)return '<article class="oc-panel op-scene"><h2>场景与路线</h2><p>本实验仅复核留存记录，移动航段不适用。</p><dl class="oc-dl">'+prop("输入记录",esc(displayVal(e.method_plan.external_inputs)))+prop("计算子任务",esc(e.method_plan.instances.length))+'</dl></article>';
+    const associated=new Set([...g.rows,...relatedSupport(ctx,g)].map(r=>r.id));
+    const rows=e.method_plan.instances.filter(r=>associated.has(r.id)),row=rows.find(r=>r.id===rid)||rows.find(r=>r.owner===g.key)||rows[0];
+    if(!row)return '<article class="oc-panel op-scene"><h2>场景与路线</h2><p>此步骤尚无工位记录。</p></article>';
+    const a=row.arguments,l=locationData(row,id),scene=row.scope==="HANDOFF_PLAN"?null:pioneerScenes[e.pioneer];
+    const [from,to]=l.legs[0]||[],leg=catalogLeg(e.scene,from,to);
+    const node=(s,selected)=>'<span class="op-stop"'+(selected?' aria-current="location"':'')+'>'+esc(locationLabel(s))+'</span>';
+    const stops=l.legs.length?l.legs.map(([from,to])=>node(from,false)+'<span aria-hidden="true"> → </span>'+node(to,true)).join("<br>"):
+      l.end||l.station?node(l.end||l.station,true):'';
+    const role=ctx.lookup.get(rowOwner(ctx,row)).title;
+    const fields=[
+      ["来源片段",row.step1_fragment],["器皿",a.labware?.join("、")],["设备",a.device_asset_id],["装样实例",a.load_instance_id],
+      ["场景",e.scene||"房间待绑定"],["所属任务",role],["操作对象",a.obj||(row.actor!=="mobile"&&a.object)||a.sample],["物料来源",a.src],["物料去向",a.dst||a.spot],
+      ["工位或航线要求",l.requirement],["条件",a.when],["来源说明",a.source_detail]
+    ].filter(([,v])=>v);
+    return '<div class="op-scene-layout"><article class="oc-panel op-scene"><small class="op-overline">'+esc(className(row.actor))+' · 全程序号 '+ctx.positions.get(row.id)+'</small><h2>'+esc(rowTitle(row))+'</h2>'+
+      (stops?'<div class="op-position"><small>'+(l.legs.length?'拟用航段 · 工位顺序':'登记的目标工位')+'</small><div>'+stops+'</div></div>':'')+
+      (scene?'<figure class="op-room" data-workcell-map data-station="'+esc(l.end||l.station||"")+'"><img src="'+esc(scene.image)+'" alt="'+esc(scene.caption)+'"><figcaption>'+esc(scene.caption)+' · 房间参考图</figcaption></figure>':portfolio.catalog.rooms[e.scene]?'<figure class="op-room" data-catalog-room data-station="'+esc(l.end||l.station||"")+'" data-from="'+esc(from||"")+'" data-to="'+esc(to||"")+'"><figcaption>正在加载本实验的房间平面图…</figcaption></figure>':'')+
+      '<dl class="oc-dl">'+fields.map(([k,v])=>prop(k,esc(displayVal(v)))).join("")+'</dl>'+
+      (row.actor==="mobile"?'<p class="op-note">'+esc(leg?routeStatuses[leg.status]:"本片段的逐点位姿与车体净距待核验。")+(leg?.poses.length?'。依据静态布局和收拢车体计算，载物与现场通行条件待验证。':'')+'</p>':'')+
+      experimentLegs(id,e,ctx)+'<div class="op-links">'+anchor(routeLink(id,rowOwner(ctx,row),row.id),"查看此执行子任务")+'</div></article>'+
+      '<aside class="oc-list op-scene-rail"><header><h2>子任务位置</h2>'+ownerPicker(id,ctx.groups,g.key,k=>portHref(id,"scene",k))+'</header><div class="oc-scroll">'+rows.map(r=>{
+        const loc=locationData(r,id);
+        return '<a class="oh-task" href="'+portHref(id,"scene",g.key,r.id)+'" aria-current="'+(r===row)+'"><small>'+ctx.positions.get(r.id)+' · '+esc(className(r.actor))+(loc.end?' · '+esc(locationLabel(loc.end)):'')+'</small><strong>'+esc(rowTitle(r))+'</strong></a>';
+      }).join("")+'</div></aside></div>';
+  }
+
+  // ---- experiment room view (step 1, 2026-12-02): the juice reference page's scene view for every experiment ----
+  let rooms1=null,rooms1Request=null;
+  function loadRooms1(){
+    rooms1Request??=fetch("data/step1_rooms.json").then(r=>r.ok?r.json():{}).catch(()=>({})).then(v=>rooms1=v);
+    return rooms1Request;
+  }
+  const ROLE={sample:"试样",standard:"标准",reagent:"试剂",solvent:"溶剂",titrant:"滴定剂",buffer:"缓冲液",indicator:"指示剂",gas:"气体",solid:"固体",labware:"器皿",tool:"工具",consumable:"耗材",biological:"生物材料",medium:"培养基"};
+  const planRoom=e=>e.juice?.scene||e.scene;
+  function expTrack(e){
+    if(e._track)return e._track;
+    const home=planRoom(e);let scene=home,pos="parked";
+    const track=e.method_plan.instances.map((r,i)=>{
+      const sc=r.scene||home,leg=r.actor==="mobile"?r.arguments.proposed_legs?.[0]:null;
+      const fromScene=scene;
+      if(leg){pos=leg[1];scene=sc;}
+      return {i,row:r,scene:sc,robot:pos,robotScene:scene,fromScene,station:r.arguments.station,leg};
+    });
+    const stops=[];let cur=null;
+    for(const t of track){const key=t.robotScene+"|"+t.robot;if(!cur||cur.key!==key){cur={key,scene:t.robotScene,station:t.robot,first:t.i,rows:[]};stops.push(cur);}cur.rows.push(t.i);}
+    e._track={track,stops};return e._track;
+  }
+  function roomPose(scene,st){
+    const R=rooms1?.[scene];if(!R)return null;
+    if(st==="parked")return R.parked;
+    const s=R.stations[st];return s?.stand?[s.stand[0],s.stand[1],s.yaw||0]:null;
+  }
+  const ST_WORDS={Moisture:"水分测定",Balances:"天平",Atomic:"原子光谱",Electrochem:"电化学",Furnaces:"高温炉",Spectroscopy:"光谱",Chromatography:"色谱",Battery:"电池",MolecularSpec:"分子光谱",SampleHub:"样品中转",Synthesis:"合成",Vibrational:"振动光谱",Workup:"后处理",GC:"气相色谱",Rotavap:"旋转蒸发",SolidDosing:"固体加样",FlowMicrowave:"连续流与微波",LC:"液相色谱",LiquidDosing:"液体加样",ThinFilm:"薄膜",MS:"质谱",HeadspaceGC:"顶空气相色谱",Photocatalysis:"光催化",Centrifuge:"离心",Slurry:"浆料",Weighing:"称量",Drying:"干燥",Elemental:"元素分析",Sonication:"超声",Characterization:"表征",XRay:"X 射线",Titration:"滴定"};
+  const ST_FIXED={bench_north:"北侧实验台",bench_east:"东侧实验台",bench_west:"西侧实验台",bench_island:"中央岛台",bench_1:"实验台 1",bench_2:"实验台 2",FR3Bench:"固定机械臂台",FixedFR3Bench:"固定机械臂台",FR3_Cell_OpenBalance:"开放天平工作单元",
+    floor_eppendorf_cellxpertc170i_1:"CO2 培养箱",floor_eppendorf_cryocubef570n_1:"超低温冰箱",floor_esco_ac24s8_1:"生物安全柜",storage_SolventCabinet:"试剂柜",storage_Storage:"储物架",storage_WeighingRoomContents:"储物架"};
+  function stLabel(st){
+    if(!st)return "—";if(st==="parked")return "停靠位";if(ST_FIXED[st])return ST_FIXED[st];
+    let m=st.match(/^FH_(\w+)$/);if(m)return "通风橱 "+m[1];
+    m=st.match(/^([A-Z]+\d*)_([A-Za-z]+?)(?:_Shelf(\d))?$/);
+    if(m&&ST_WORDS[m[2]])return m[1]+" "+ST_WORDS[m[2]]+(m[3]!=null?" 储物架 "+m[3]:"");
+    return st;
+  }
+  function stationName(scene,st){
+    const R=rooms1?.[scene];
+    return st==="parked"?"停靠位":R?.storage===st?"储存位（"+stLabel(st)+"）":stLabel(st);
+  }
+  function planLeg(t){
+    return portfolio.catalog.plan_routes?.[t.scene]?.routes.find(r=>r.start===t.leg[0]&&r.end===t.leg[1]);
+  }
+  function legLabel(t){
+    if(t.fromScene!==t.scene)return "跨房间转运，楼层通路待登记";
+    const leg=planLeg(t);
+    if(leg?.status==="STATIC_LAYOUT_CANDIDATE"&&Number.isFinite(leg.clearance_lower_bound_m)){
+      return "静态候选轨迹，底盘与静态障碍的净距下界 "+(Math.floor(leg.clearance_lower_bound_m*1000)/10)+" cm";
+    }
+    return routeStatuses[leg?.status]||"该航段的静态轨迹待核验";
+  }
+  function floorPlan(id,e,scene){
+    const R=rooms1[scene],{track,stops}=expTrack(e);
+    if(!R?.bounds)return '<p class="op-note">该房间的平面数据待登记。</p>';
+    const [[x0,y0],[x1,y1]]=R.bounds,W=960,pad=16,k=(W-2*pad)/(x1-x0),H=Math.round((y1-y0)*k+2*pad);
+    const X=x=>+((x-x0)*k+pad).toFixed(1),Y=y=>+((y1-y)*k+pad).toFixed(1);
+    const here=track.filter(t=>t.scene===scene),used=new Set(here.map(t=>t.station).filter(Boolean));
+    const sc=stops.filter(s=>s.scene===scene),order=[];for(const s of sc)if(!order.includes(s.station))order.push(s.station);
+    const devices=new Set(here.map(t=>t.row.arguments.device_asset_id).filter(Boolean));
+    const ch=R.chassis||[0.93,0.7];
+    const box=(c,sz,rot,cls,title)=>'<rect class="'+cls+'" x="'+(-sz[0]*k/2).toFixed(1)+'" y="'+(-sz[1]*k/2).toFixed(1)+'" width="'+(sz[0]*k).toFixed(1)+'" height="'+(sz[1]*k).toFixed(1)+'" transform="translate('+X(c[0])+' '+Y(c[1])+') rotate('+rot+')"><title>'+esc(title)+'</title></rect>';
+    const body=(p,cls,extra="")=>'<g class="'+cls+'"'+extra+' transform="translate('+X(p[0])+' '+Y(p[1])+') rotate('+(-(p[2]||0))+')"><rect x="'+(-ch[0]*k/2).toFixed(1)+'" y="'+(-ch[1]*k/2).toFixed(1)+'" width="'+(ch[0]*k).toFixed(1)+'" height="'+(ch[1]*k).toFixed(1)+'" rx="4"/><path d="M'+(ch[0]*k/2-3).toFixed(1)+' 0 L'+(ch[0]*k/2-15).toFixed(1)+' -7 L'+(ch[0]*k/2-15).toFixed(1)+' 7 Z"/></g>';
+    const out=['<rect class="rp-floor" x="'+pad+'" y="'+pad+'" width="'+(W-2*pad)+'" height="'+(H-2*pad)+'" rx="6"/>'];
+    for(const f of R.fixtures)out.push(box(f.c,f.s,f.r,"rp-fx rp-"+f.k+(f.a&&devices.has(f.a)?" rp-dev":""),f.n));
+    for(const [sid,s] of Object.entries(R.stations)){
+      if(!s.box)continue;
+      const [[a,b],[c,d]]=s.box,on=used.has(sid)||order.includes(sid);
+      out.push('<g class="rp-st'+(s.kind==="storage"?" rp-storage":"")+(on?" rp-on":"")+'" data-st="'+esc(sid)+'"><rect x="'+X(a)+'" y="'+Y(d)+'" width="'+((c-a)*k).toFixed(1)+'" height="'+((d-b)*k).toFixed(1)+'" rx="2"><title>'+esc(stLabel(sid)+" · "+sid+(s.instruments.length?" · "+s.instruments.join("、"):""))+'</title></rect></g>');
+    }
+    for(const f of R.fixtures)if(f.a&&devices.has(f.a))out.push('<text class="rp-label rp-devlabel" x="'+X(f.c[0])+'" y="'+(Y(f.c[1])+4)+'">'+esc(f.n.replace(/_\d+$/,""))+'</text>');
+    for(const [sid,s] of Object.entries(R.stations)){
+      if(!s.box||!(used.has(sid)||order.includes(sid)||s.kind==="storage"))continue;
+      const [[a],[c,d]]=s.box;
+      out.push('<text class="rp-label rp-stlabel'+(s.kind==="storage"?" rp-storelabel":"")+'" x="'+X((a+c)/2)+'" y="'+(Y(d)-5)+'">'+esc(s.kind==="storage"?"储存位":stLabel(sid))+'</text>');
+      if(s.arm)out.push('<g class="rp-arm"><circle cx="'+X(s.arm[0])+'" cy="'+Y(s.arm[1])+'" r="8"/><text class="rp-label" x="'+X(s.arm[0])+'" y="'+(Y(s.arm[1])+20)+'">固定机械臂</text></g>');
+    }
+    for(const t of here){
+      if(!t.leg||t.fromScene!==scene)continue;
+      const [a,b]=t.leg,pa=roomPose(scene,a),pb=roomPose(scene,b);
+      if(!pa||!pb)continue;
+      const reg=planLeg(t),candidate=reg?.status==="STATIC_LAYOUT_CANDIDATE"&&reg.poses.length;
+      const pts=(candidate?reg.poses:[pa,pb]).map(p=>X(p[0])+","+Y(p[1])).join(" ");
+      out.push('<polyline class="rp-leg'+(candidate?"":" rp-straight")+'" data-leg="'+t.i+'" points="'+pts+'"><title>'+esc(legLabel(t))+'</title></polyline>');
+    }
+    const numbered=order.filter(st=>st!=="parked");
+    if(R.parked&&scene===planRoom(e)){const p=R.parked;out.push(body(p,"rp-stand rp-parked")+'<g class="rp-stop rp-stop-p"><circle cx="'+X(p[0])+'" cy="'+Y(p[1])+'" r="10"/><text x="'+X(p[0])+'" y="'+(Y(p[1])+4)+'">P</text></g><text class="rp-label" x="'+X(p[0])+'" y="'+(Y(p[1])+ch[1]*k/2+14)+'">停靠位</text>');}
+    numbered.forEach((st,n)=>{const p=roomPose(scene,st);if(!p)return;
+      out.push(body(p,"rp-stand")+'<g class="rp-stop"><circle cx="'+X(p[0])+'" cy="'+Y(p[1])+'" r="10"/><text x="'+X(p[0])+'" y="'+(Y(p[1])+4)+'">'+(n+1)+'</text></g>');});
+    const start=roomPose(scene,"parked");
+    if(start)out.push(body(start,"rp-robot",' id="rp-robot"'));
+    return '<svg class="rp-svg" viewBox="0 0 '+W+' '+H+'" role="img" aria-label="'+esc((R.name||scene)+"平面图与本实验路线")+'" data-scene="'+esc(scene)+'" data-k="'+k+'" data-x0="'+x0+'" data-y1="'+y1+'" data-pad="'+pad+'">'+out.join("")+'</svg>';
+  }
+  function expPager(id,view){
+    const ids=sortedExperimentIds(), pos=ids.indexOf(id);
+    if(pos<0)return "";
+    const prev=pos>0?ids[pos-1]:null, next=pos+1<ids.length?ids[pos+1]:null;
+    const item=(targetId,label)=>targetId?'<a class="op-pager-link" href="'+portHref(targetId,view)+'" title="'+esc(expNo(targetId)+" · "+portfolio.entries[targetId].title)+'">'+esc(label)+'</a>':'';
+    return '<span class="op-exp-pager">'+item(prev,"← "+expNo(prev))+item(next,expNo(next)+" →")+'</span>';
+  }
+  function expCrumb(id,e,view){
+    const c=portfolio.catalog.classes[id], m=c?.method;
+    const clsPart=m?.cls?'<button type="button" class="op-crumb-btn" data-jump-method="'+esc(m.cls)+'">'+esc(m.cls+" "+m.cls_name)+'</button>':esc(domains[id[0]]||"");
+    return '<div class="op-crumb-bar"><div class="op-crumb">'+portfolioLink("","","实验清单")+' / '+clsPart+' / '+esc((m?.no?m.no+" · ":"")+id)+(e.pioneer?' · 先锋实验':'')+'</div>'+expPager(id,view)+'</div>';
+  }
+  function expHero(id,e,view="protocol"){
+    const c=portfolio.catalog.classes[id],m=c.method||{},L=portfolio.libraries,rows=e.method_plan.instances;
+    const n={E:0,I:0,A:0};for(const r of rows)if(r.actor!=="mobile"){const k=L.exec[r.exec]?.klass;if(k)n[k]++;}
+    const home=planRoom(e),R=rooms1?.[home],lv=e.level,em=e.embodied,ok=e.juice&&Object.values(e.juice.check).every(Boolean);
+    const stats=[[e.science.length,"科学子任务"],[n.E,"具身操作"],[n.I,"仪器调用"],[n.A,"观测与分析"],[expTrack(e).stops.length,"停靠站点"],[e.juice?.materials.length||0,"物料与器皿"]];
+    const tags=(lv?'<b class="op-level op-'+esc(lv.id)+'">'+esc(levelLabel(lv))+'</b>':'')+levelTags(lv).map(t=>'<span class="op-chip" title="'+esc(t.rule)+'">'+esc(t.name)+'</span>').join("")+(ok?pill("pass","按参考实验标准编排"):e.juice?pill("partial","标准核对待补"):'')+
+      (em?.assessment?pill("partial",em.assessment.status):'')+(e.juice?.missing_instruments?.length?pill("blocked","缺仪器 "+e.juice.missing_instruments.length+" 台"):'');
+    return expCrumb(id,e,view)+
+      '<section class="oc-hero op-hero"><div class="oc-intro"><div class="oc-topline"><i></i>'+esc([m.group,m.cls_name,m.sub_name].filter(Boolean).join(" / "))+'</div><h1>'+esc(e.title)+'</h1><div class="oc-tags">'+tags+'</div>'+
+      (!e.scene?'<p class="op-note">展示方案卡指定的房间，执行场景绑定待核验。</p>':'')+(lv?'<p class="op-note">'+esc("难度依据："+lv.why.join("、"))+'</p>':'')+(em?.assessment?'<p class="op-note">科学步骤内决定结果的机器人操作 '+em.assessment.direct+' 项，仪器调用 '+em.assessment.instrument+' 项，观测分析 '+em.assessment.analysis+' 项。'+esc(em.assessment.precision?'精密操作核验项为'+em.assessment.precision:em.assessment.examples.map(k=>L.exec[k].name).join('、'))+(em.assessment.unbound?'。有 '+em.assessment.unbound+' 项仪器调用待核对设备与功能':'')+'</p>':'')+'<div class="oc-metrics">'+stats.map(([v,l])=>'<div><strong>'+v+'</strong><small>'+l+'</small></div>').join("")+'</div></div>'+
+      '<figure class="oc-photo"><img alt="'+esc((R?.name||home)+"仿真渲染图")+'" src="assets/scenes/'+encodeURIComponent(home)+'/overview.jpg"><figcaption>'+esc((R?.name||home)+" · 场景仿真画面")+'</figcaption></figure></section>';
+  }
+  function roomView(id,e,ctx,g,rid){
+    if(!rooms1){loadRooms1().then(()=>{if(location.hash.includes("/scene"))render();});return '<article class="oc-panel"><p>正在载入房间平面…</p></article>';}
+    const {track,stops}=expTrack(e),rows=e.method_plan.instances;
+    let cur=Math.max(0,rows.findIndex(r=>r.id===rid));
+    if(!rid&&g&&g.rows.length)cur=rows.indexOf(g.rows[0]);
+    const scenes=uniq(track.map(t=>t.robotScene).concat(track.map(t=>t.scene)));
+    const home=planRoom(e),R=rooms1[home]||{},img=R.images||{};
+    const nStations=uniq(track.map(t=>t.robotScene+"|"+t.robot)).length,drives=rows.filter(r=>r.actor==="mobile").length;
+    const moves=track.filter(t=>t.leg);
+    const transfers=moves.filter(t=>t.fromScene!==t.scene).length;
+    const candidates=moves.filter(t=>t.fromScene===t.scene&&planLeg(t)?.status==="STATIC_LAYOUT_CANDIDATE").length;
+    const grp=ctx.groups.map(x=>({key:x.key,num:x.num,title:x.title,first:rows.indexOf(x.rows[0]),n:x.rows.length})).filter(x=>x.first>=0);
+    const firstNo=new Map();{const per={};for(const s of stops){if(s.station==="parked")continue;const k=s.scene+"|"+s.station;if(!firstNo.has(k)){per[s.scene]=(per[s.scene]||0)+1;firstNo.set(k,per[s.scene]);}}}
+    const stopList='<li><button type="button" data-rp-go="0" data-rp-stop="-1" data-no="P"><b>停靠位（起点）</b><small>移动机器人出发位置</small></button></li>'+stops.map((s,n)=>{
+      const owners=uniq(s.rows.map(i=>ctx.lookup.get(rowOwner(ctx,rows[i]))?.num)).join("、");
+      return '<li><button type="button" data-rp-go="'+s.first+'" data-rp-stop="'+n+'" data-no="'+(s.station==="parked"?"P":firstNo.get(s.scene+"|"+s.station))+'"><b>'+esc(stationName(s.scene,s.station))+'</b>'+(scenes.length>1?'<small>'+esc(rooms1[s.scene]?.name||s.scene)+'</small>':'')+'<small>第 '+(s.first+1)+(s.rows.length>1?'–'+(s.rows.at(-1)+1):'')+' 项 · '+esc(owners)+'</small></button></li>';}).join("");
+    const mats=e.juice?.materials||[],waste=e.juice?.waste||[];
+    const matRows=mats.map(m=>{
+      const at=uniq(rows.filter(r=>(r.arguments.material_bindings||[]).some(b=>b.material_portion_id===m.id)).map(r=>r.arguments.station).filter(s=>s&&s!=="parked"&&!/^storage|_Shelf/.test(s)));
+      const w=waste.find(x=>(x.from||[]).includes(m.id));
+      const end=m.home==="storage"?"归还储存位":m.home==="instrument"?"留在仪器内":"留在"+stLabel(m.home.replace(/^station:/,""));
+      const liquid=["reagent","solvent","buffer","standard","titrant","indicator","medium"].includes(m.role);
+      const fate=w?(liquid?"用后废液倒入 "+w.to+(m.home==="storage"?"，余量归还储存位":""):"用后弃入 "+w.to):end;
+      return '<tr><td>'+esc(m.name)+'</td><td>'+esc(ROLE[m.role]||m.role)+'</td><td>'+esc(m.home==="storage"?"储存位":m.home==="instrument"?"仪器内":stLabel(m.home.replace(/^station:/,"")))+'</td><td>'+esc(at.map(stLabel).join("、")||"—")+'</td><td>'+esc(fate)+'</td></tr>';}).join("");
+    return '<div class="rp" data-rp="'+esc(id)+'">'+
+      '<section class="oc-panel rp-head">'+(img.overview?'<figure class="rp-photo"><img src="'+esc(img.overview)+'" alt="'+esc(R.name+"渲染图")+'" loading="lazy">'+(img.layout?'<figcaption><button type="button" data-rp-img="'+esc(img.layout)+'" data-rp-alt="'+esc(img.overview)+'">看布局图</button></figcaption>':'')+'</figure>':'')+
+        '<div><small class="op-overline">方案主房间'+(scenes.length>1?' · 跨 '+scenes.length+' 个房间':'')+'</small><h2>'+esc(R.name||home)+'</h2><p class="op-note">'+esc(home+(R.name_en?" · "+R.name_en:""))+'</p>'+
+        '<div class="rp-kpis"><div><b>'+nStations+'</b><small>停靠站点</small></div><div><b>'+drives+'</b><small>移动航段</small></div><div><b>'+rows.length+'</b><small>执行子任务</small></div><div><b>'+mats.length+'</b><small>物料与器皿</small></div></div>'+
+        '<p class="op-note">储存位：'+esc(stLabel(R.storage))+' · 计划从停靠位出发并返回。</p><p class="op-note rp-route-status">室内静态候选 '+candidates+' 段 · 室内待核验 '+(moves.length-transfers-candidates)+' 段'+(transfers?' · 跨房间待核验 '+transfers+' 段':'')+'</p></div></section>'+
+      '<section class="oc-panel rp-mapcard"><div class="op-list-head"><h2>房间平面与本实验路线</h2><small>'+(scenes.length>1?scenes.map(s=>'<button type="button" class="rp-roomtab" data-rp-room="'+esc(s)+'">'+esc(rooms1[s]?.name||s)+'</button>').join(""):esc(R.name||""))+'</small></div>'+
+        '<div class="rp-map" id="rp-map"></div>'+
+        '<div class="rp-legend"><span class="rp-k-on">本实验使用的工位</span><span class="rp-k-storage">储存位</span><span class="rp-k-dev">本实验仪器</span><span class="rp-k-stand">移动机器人站位（编号为首次停靠顺序）</span><span class="rp-k-arm">固定机械臂</span><span class="rp-k-leg">实线为静态候选轨迹，虚线为工位连线</span><span class="rp-k-robot">当前位置</span></div>'+
+        '<div class="rp-play"><div class="rp-play-btns"><button type="button" id="rp-prev" aria-label="上一步">←</button><button type="button" id="rp-play">播放</button><button type="button" id="rp-next" aria-label="下一步">→</button><button type="button" id="rp-speed" title="切换播放速度">1×</button></div><input type="range" id="rp-slider" min="0" max="'+(rows.length-1)+'" value="'+cur+'" aria-label="执行进度"><output id="rp-pos"></output></div>'+
+        '<div class="rp-groups">'+grp.map(x=>'<button type="button" data-rp-go="'+x.first+'" data-rp-group="'+esc(x.key)+'"><small>'+esc(x.num)+'</small>'+esc(x.title)+'</button>').join("")+'</div></section>'+
+      '<div class="rp-cols"><section class="oc-panel rp-now" id="rp-now"></section><section class="oc-panel rp-stops"><h3>停靠顺序（'+stops.length+' 次停靠）</h3><p class="op-note">编号与平面图上的站位编号一致；同一站位多次停靠时编号相同。</p><ol>'+stopList+'</ol></section></div>'+
+      '<section class="oc-panel rp-mats"><h3>物料的初始位置与去向（'+mats.length+'）</h3><div class="rp-tablewrap"><table class="op-mattable"><thead><tr><th>物料与器皿</th><th>类别</th><th>初始位置</th><th>使用工位</th><th>结束时</th></tr></thead><tbody>'+matRows+'</tbody></table></div></section></div>';
+  }
+  function roomUpdate(id,e,ctx,i,push){
+    const {track}=expTrack(e),t=track[i];if(!t)return;
+    const root=main.querySelector("[data-rp]");if(!root)return;
+    const map=root.querySelector("#rp-map");
+    if(map.dataset.scene!==t.robotScene){map.innerHTML=floorPlan(id,e,t.robotScene);map.dataset.scene=t.robotScene;
+      for(const b of root.querySelectorAll("[data-rp-room]"))b.setAttribute("aria-pressed",String(b.dataset.rpRoom===t.robotScene));}
+    const svg=map.querySelector("svg");
+    if(svg){
+      const k=+svg.dataset.k,x0=+svg.dataset.x0,y1=+svg.dataset.y1,pad=+svg.dataset.pad,p=roomPose(t.robotScene,t.robot);
+      const robot=svg.querySelector("#rp-robot");
+      if(robot&&p)robot.setAttribute("transform","translate("+((p[0]-x0)*k+pad).toFixed(1)+" "+((y1-p[1])*k+pad).toFixed(1)+") rotate("+(-(p[2]||0))+")");
+      for(const el of svg.querySelectorAll(".rp-st"))el.classList.toggle("rp-cur",el.dataset.st===t.station||el.dataset.st===t.robot);
+      if(robot)robot.style.display=p?"":"none";
+      for(const el of svg.querySelectorAll(".rp-leg"))el.classList.toggle("rp-active",!!t.leg&&+el.dataset.leg===t.i);
+    }
+    const r=t.row,a=r.arguments,key=rowOwner(ctx,r),g=ctx.lookup.get(key),d=portfolio.libraries?.exec[r.exec];
+    root.querySelector("#rp-pos").textContent="第 "+(i+1)+" / "+track.length+" 项";
+    root.querySelector("#rp-slider").value=i;
+    const prevBtn=root.querySelector("#rp-prev"), nextBtn=root.querySelector("#rp-next");
+    if(prevBtn)prevBtn.disabled=i<=0;
+    if(nextBtn)nextBtn.disabled=i>=track.length-1;
+    const stopIdx=expTrack(e).stops.findIndex(s=>s.rows.includes(i));
+    for(const b of root.querySelectorAll("[data-rp-stop]")){
+      const active=Number(b.dataset.rpStop)===stopIdx;
+      b.setAttribute("aria-current",active?"step":"false");
+    }
+    const activeStopEl=root.querySelector('[data-rp-stop][aria-current="step"]');
+    const stopListEl=root.querySelector(".rp-stops ol");
+    if(activeStopEl&&stopListEl){
+      const top=activeStopEl.offsetTop, bottom=top+activeStopEl.offsetHeight;
+      if(top<stopListEl.scrollTop||bottom>stopListEl.scrollTop+stopListEl.clientHeight)stopListEl.scrollTop=Math.max(0,top-48);
+    }
+    for(const b of root.querySelectorAll("[data-rp-group]"))b.setAttribute("aria-current",String(b.dataset.rpGroup===key));
+    const fields=[["科学子任务",(g.num?g.num+" · ":"")+g.title],["机器人位置",stationName(t.robotScene,t.robot)+(t.robotScene!==planRoom(e)?" · "+(rooms1[t.robotScene]?.name||t.robotScene):"")],
+      ["操作工位",r.actor==="mobile"?"":a.station&&stLabel(a.station)+(stLabel(a.station)!==a.station?"（"+a.station+"）":"")],["航段状态",t.leg?legLabel(t):""],["仪器",a.device_asset_id],["操作对象",r.actor==="mobile"?a.obj:a.obj],["来源",a.src],["去向",a.dst],["说明",a.source_detail]].filter(([,v])=>v);
+    root.querySelector("#rp-now").innerHTML='<small class="op-overline">当前步骤 · 全程第 '+(i+1)+' 项</small><h3>'+esc(r.title)+'</h3><p>'+(r.exec?execChip(r.exec):'')+(d?'<small class="op-note">'+esc(KLASS[d.klass])+'</small>':'')+'</p>'+
+      '<p class="op-accept"><b>完成条件</b>'+esc(r.success)+'</p><dl class="oc-dl">'+fields.map(([k,v])=>prop(k,esc(displayVal(v)))).join("")+'</dl><p class="op-links">'+anchor(routeLink(id,key,r.id),"在执行编排中查看")+'</p>';
+    if(push)history.replaceState(null,"",portHref(id,"scene",key,r.id));
+  }
+  let rpTimer=null, rpSpeedIdx=1;
+  const RP_SPEEDS=[{label:"0.5×",ms:1200},{label:"1×",ms:700},{label:"2×",ms:350}];
+  function roomBind(id,e,ctx){
+    const root=main.querySelector("[data-rp]");if(!root||!rooms1)return;
+    const slider=root.querySelector("#rp-slider"),play=root.querySelector("#rp-play"),speedBtn=root.querySelector("#rp-speed");
+    if(speedBtn)speedBtn.textContent=RP_SPEEDS[rpSpeedIdx].label;
+    const go=(i,push=true)=>roomUpdate(id,e,ctx,Math.max(0,Math.min(+slider.max,i)),push);
+    const startLoop=()=>{play.textContent="暂停";rpTimer=setInterval(()=>{const i=+slider.value+1;if(i>+slider.max){stopRoom();return;}go(i);},RP_SPEEDS[rpSpeedIdx].ms);};
+    go(+slider.value,false);
+    slider.oninput=()=>{stopRoom();go(+slider.value);};
+    play.onclick=()=>{if(rpTimer){stopRoom();return;}startLoop();};
+    root.addEventListener("click",ev=>{
+      if(ev.target.closest("#rp-prev")){stopRoom();go(+slider.value-1);return;}
+      if(ev.target.closest("#rp-next")){stopRoom();go(+slider.value+1);return;}
+      if(ev.target.closest("#rp-speed")){rpSpeedIdx=(rpSpeedIdx+1)%RP_SPEEDS.length;if(speedBtn)speedBtn.textContent=RP_SPEEDS[rpSpeedIdx].label;if(rpTimer){clearInterval(rpTimer);rpTimer=null;startLoop();}return;}
+      const stEl=ev.target.closest(".rp-st.rp-on[data-st]");
+      if(stEl){const st=stEl.dataset.st, sc=root.querySelector("#rp-map")?.dataset.scene;const idx=expTrack(e).track.findIndex(t=>(t.robotScene===sc&&t.robot===st)||(t.scene===sc&&t.station===st));if(idx>=0){stopRoom();go(idx);}return;}
+      const b=ev.target.closest("[data-rp-go]");if(b){stopRoom();go(+b.dataset.rpGo);return;}
+      const r=ev.target.closest("[data-rp-room]");if(r){stopRoom();const i=expTrack(e).track.findIndex(t=>t.robotScene===r.dataset.rpRoom);if(i>=0)go(i);return;}
+      const im=ev.target.closest("[data-rp-img]");if(im){const img=root.querySelector(".rp-photo img"),next=im.dataset.rpImg;im.dataset.rpImg=im.dataset.rpAlt;im.dataset.rpAlt=next;img.src=next;im.textContent=/layout/.test(next)?"看渲染图":"看布局图";}
+    });
+  }
+  function stopRoom(){if(rpTimer){clearInterval(rpTimer);rpTimer=null;const p=main.querySelector("#rp-play");if(p)p.textContent="播放";}}
+  function libraryPage(id,e,ctx,view,key,origin){
+    if(e.method_plan.compact&&portfolio.libraries){
+      const L=portfolio.libraries,rows=e.method_plan.instances,opMode=view==="atoms";
+      const execs=uniq(rows.map(r=>r.exec)).filter(k=>L.exec[k]).sort();
+      const atomsOf=k=>uniq(L.exec[k].skills.flatMap(s=>L.skills[s].recipe));
+      const ids=opMode?uniq(execs.flatMap(atomsOf)).sort((a,b)=>Object.keys(L.atoms).indexOf(a)-Object.keys(L.atoms).indexOf(b)):execs;
+      const sel=ids.includes(key)?key:ids[0];
+      const usedBy=opMode?execs.filter(k=>atomsOf(k).includes(sel)):[sel];
+      const uses=rows.filter(r=>usedBy.includes(r.exec));
+      const back=ctx.lookup.has(origin)?origin:ctx.groups[0].key,link=k=>portHref(id,opMode?"atoms":"tasks",k,back);
+      const groups=opMode?L.klass.map(c=>[c.name,ids.filter(k=>L.atoms[k].family===c.id)]):L.klass.map(c=>[c.name,ids.filter(k=>L.exec[k].klass===c.id)]);
+      const count=k=>opMode?rows.filter(r=>L.exec[r.exec]&&atomsOf(r.exec).includes(k)).length:rows.filter(r=>r.exec===k).length;
+      return '<div class="oc-columns oh-plan op-library"><aside class="oc-list oh-rail"><header><h2>'+(opMode?"本实验的原子操作":"本实验的执行子任务")+'（'+ids.length+'）</h2></header><div class="oc-scroll">'+
+        groups.filter(([,v])=>v.length).map(([h,v])=>'<h3 class="olib-group">'+esc(h)+'</h3>'+v.map(k=>'<a class="oh-task" href="'+link(k)+'" aria-current="'+(k===sel)+'"><strong>'+esc(libLabel(opMode?"atoms":"exec",k))+'</strong><small>'+esc(k+" · "+count(k)+" 个关联计划实例")+'</small></a>').join("")).join("")+'</div></aside>'+
+        '<article class="oc-panel">'+libDetail(opMode?"atoms":"exec",sel,false)+
+        '<h3>本实验中的实例（'+uses.length+'）</h3><ol class="olib-instances">'+uses.map(r=>'<li>'+anchor(routeLink(id,rowOwner(ctx,r),r.id),ctx.positions.get(r.id)+" · "+r.title)+'<small>'+esc(ctx.lookup.get(rowOwner(ctx,r)).title)+'</small></li>').join("")+'</ol></article></div>';
+    }
+    const archive=(e.method_plan.archived_refinement||[]).filter(r=>r.type);
+    const types=uniq([...e.method_plan.instances,...archive].map(r=>r.type));
+    const typeOps=t=>[...(portfolio.types[t].direct_operations||[]),...portfolio.types[t].skill_ids.flatMap(k=>atomTokens(portfolio.skills[k]))].map(tok=>tok.split(":")[0]);
+    const ops=uniq(types.flatMap(typeOps));
+    if(!types.length)return '<article class="oc-panel op-library"><h2>实验子任务与原子操作</h2><p>物理片段待复核，当前可引用的执行类型为 0。</p>'+releaseNotes(e)+'</article>';
+    const opMode=view==="atoms",ids=opMode?ops:types,selected=ids.includes(key)?key:ids[0];
+    const getTitle=k=>opMode?portfolio.operations[k].title:portfolio.types[k].name;
+    const usedTypes=opMode?types.filter(t=>typeOps(t).includes(selected)):[selected];
+    const uses=e.method_plan.instances.filter(r=>usedTypes.includes(r.type)), archiveUses=archive.filter(r=>usedTypes.includes(r.type));
+    const entity=opMode?portfolio.operations[selected]:portfolio.types[selected];
+    const back=ctx.lookup.has(origin)?origin:e.science[0].id,link=k=>portHref(id,ops.includes(k)?"atoms":"tasks",k,back);
+    const details=opMode?'<dl class="oc-dl">'+prop("状态变化",esc(entity.effect))+prop("控制通道",code(entity.channel))+prop("用于子任务类别",usedTypes.map(k=>anchor(link(k),portfolio.types[k].name)).join("、"))+'</dl>':
+      '<dl class="oc-dl">'+prop("进入条件",esc(entity.entry_text||entity.entry))+prop("完成条件",esc(entity.goal_text||entity.goal))+'</dl><h3>技能与原子操作</h3>'+skillRecipe(entity,id,back);
+    return '<div class="oc-columns oh-plan op-library"><aside class="oc-list oh-rail"><header><h2>'+(opMode?"原子操作":"子任务类别")+'（'+ids.length+'）</h2></header><div class="oc-scroll">'+ids.map(k=>'<a class="oh-task" href="'+link(k)+'" aria-current="'+(k===selected)+'"><strong>'+esc(getTitle(k))+'</strong><small>'+esc(k)+'</small></a>').join("")+'</div></aside>'+
+      '<article class="oc-panel"><small class="op-overline">'+esc(className(opMode?entity.execution_class:entity.recipe_execution_class))+' · '+code(selected)+'</small><h2>'+esc(getTitle(selected))+'</h2>'+details+
+      '<h3>本实验的执行实例（'+uses.length+'）</h3><ol class="olib-instances">'+uses.map(r=>'<li>'+anchor(routeLink(id,rowOwner(ctx,r),r.id),ctx.positions.get(r.id)+" · "+rowTitle(r))+'<small>'+esc(ctx.lookup.get(rowOwner(ctx,r)).title)+'</small></li>').join("")+'</ol>'+
+      (archiveUses.length?'<h3>原工站记录（'+archiveUses.length+'）</h3><ul>'+archiveUses.map(r=>'<li>'+code(r.source)+' '+esc(r.title)+'</li>').join("")+'</ul>':'')+
+      '<div class="op-links">'+anchor(libHref(opMode?"atoms":"exec"),"查看共用库")+'</div></article></div>';
+  }
+  function evidencePage(id,e){
+    const m=e.method_plan,ev=e.source_evidence,model=e.instrument_model,first=cases.find(c=>c.benchmarkLibrary?.review)?.benchmarkLibrary.review.firstWave.find(x=>x.id===id);
+    const loop=(m.control_flow||[]).filter(b=>b.for_each).map(b=>"对 "+b.count+" 个接收对象，分别执行 "+b.body[0]+" 至 "+b.body.at(-1));
+    return '<article class="oc-panel op-evidence"><h2>核验记录</h2>'+(m.archived_refinement?releaseNotes(e):'')+'<dl class="oc-dl">'+prop("来源资格",esc(e.source_status))+prop("计划范围",esc(m.scope==="RECORD_REVIEW"?"原始记录复核":"方法编排"))+
+      prop("派发状态",m.dispatchable?"可派发":"未开放派发")+prop("正式计分",esc(m.formal_credit))+(e.gap?prop("核验边界",esc(e.gap)):'')+
+      (first?prop("首批采集候选",esc(first.units+" 个区域候选，"+first.bridges+" 个仪器或计算桥接。候选待绑定。")):'')+
+      (model?prop("仪器模型记录",esc(model.calls+" 次调用，"+model.observations+" 条给料观测")):'')+
+      (loop.length?prop("循环结构",esc(loop.join("；"))):'')+'</dl>'+
+      (m.room_gaps?.length?'<h3>房间与器具缺项</h3><ul>'+m.room_gaps.map(v=>'<li>'+esc(v)+'</li>').join("")+'</ul>':'')+
+      (ev?'<h3>原始来源快照</h3><p>'+esc(ev.scope)+'</p><p>'+esc(ev.result)+'</p>':'')+
+      (e.pioneer?anchor("vanguard.html#console/"+encodeURIComponent(e.pioneer)+"/plan","查看先锋实验的来源记录","oc-button"):'')+'</article>';
+  }
+  const workbenchTabs={...views,order:"全程执行顺序",evidence:"核验记录"};
+  function renderPortfolio(id,part,detail,instance){
+    const last=main.querySelector(".op-scene-rail .oc-scroll,.op-library .oc-scroll,.op-rail .oc-scroll"),scroll=last?.scrollTop||0,old=lastScope;
+    tab="portfolio";focusTaskAfterRender=null;
+    const e=Object.hasOwn(portfolio.entries,id)?portfolio.entries[id]:null;
+    if(!e){main.innerHTML=catalogView();refreshFacets();window.scrollTo(0,0);document.title="实验清单 · 实验任务库 · OminiLab";lastScope="portfolio";}
+    else if(!e.method_plan){
+      const ref=cases.find(c=>c.id===portfolio.packages[id]?.experiment_id);
+      if(!ref)return;
+      const title=e.science.find(s=>s.id===part)?.title,root=ref.hierarchy.ordered_roots.find(k=>part==="support"?ref.hierarchy.roots[k].kind==="support":ref.hierarchy.roots[k].title===title);
+      location.replace("#"+ref.id+(root?"/hierarchy/"+encodeURIComponent(root):"/"+(Object.hasOwn(views,part)?part:"protocol")));return;
+    }else{
+      if(lastPortfolioExp!==id){portfolioStandardFilter="";portfolioExecClassFilter="";portfolioOrderQuery="";lastPortfolioExp=id;}
+      const oldLibrary=part==="library";
+      const view=oldLibrary?(detail==="atoms"||Object.hasOwn(portfolio.operations,detail)?"atoms":"tasks"):Object.hasOwn(workbenchTabs,part)?part:part?"steps":"protocol",ctx=ownerData(e);
+      const key=["tasks","atoms"].includes(view)?instance:view==="steps"&&part!=="steps"?part:detail;
+      const g=ctx.lookup.get(key)||ctx.groups[0];
+      const rid=view==="steps"&&part!=="steps"?detail:instance;
+      const focus=ctx.byId.get(rid);
+      const urls={steps:routeLink(id,g.key),protocol:portHref(id,"protocol",g.key),scene:portHref(id,"scene",g.key),hierarchy:portHref(id,"hierarchy",g.key,focus?.id),tasks:portHref(id,"tasks",focus?.type||"types",g.key),atoms:portHref(id,"atoms","atoms",g.key),order:portHref(id,"order",g.key)};
+      lastScope=["portfolio",id,view,g.key].join("/");
+      let body;
+      if(view==="scene")body=e.method_plan.compact&&portfolio.libraries?roomView(id,e,ctx,ctx.lookup.get(key)?g:null,rid):traceScene(id,e,ctx,g,rid);
+      else if(view==="protocol")body=protocolPage(id,e,ctx);
+      else if(view==="tasks"||view==="atoms")body=libraryPage(id,e,ctx,view,detail,g.key);
+      else if(view==="hierarchy")body=portfolioHierarchy(id,e,ctx,g,rid);
+      else if(view==="evidence")body=evidencePage(id,e);
+      else if(view==="order")body=fullOrder(id,e,ctx);
+      else body=executionView(id,e,ctx,g,rid);
+      const heroed=view==="protocol"&&e.method_plan.compact&&portfolio.libraries;
+      if(heroed&&!rooms1)loadRooms1().then(()=>{if(lastScope===["portfolio",id,view,g.key].join("/"))render();});
+      main.innerHTML=(heroed?expHero(id,e,view):'<header class="oh-header"><div>'+expCrumb(id,e,view)+'<h1>'+esc(e.title)+'</h1></div><p>'+(e.level?esc(e.level.id+" "+e.level.name)+' · ':'')+e.science.length+' 个科学子任务 · '+ctx.byId.size+' 个执行子任务'+(e.method_plan.scope==="RECORD_REVIEW"?' · 原始记录复核':'')+(e.pioneer==="solgel"?' · '+anchor("solgel-workflow.html#execution","执行、采集与评测","oc-button"):'')+'</p></header>')+
+        '<nav class="oc-nav" aria-label="实验栏目">'+Object.entries(views).map(([k,v])=>anchor(urls[k],v,"",view===k||(k==="steps"&&view==="order")||(k==="protocol"&&view==="evidence"))).join("")+'</nav>'+
+        (["steps","order"].includes(view)?'<div class="op-mode">'+anchor(urls.steps,"按科学子任务","",view==="steps")+anchor(urls.order,"按全程顺序","",view==="order")+'</div>':'')+body;
+      document.title=workbenchTabs[view]+" · "+e.title+" · OminiLab";
+      if(view==="scene"&&main.querySelector("[data-rp]"))roomBind(id,e,ctx);
+      else if(view==="scene"&&e.pioneer&&main.querySelector("[data-workcell-map]"))loadWorkbenchRoom(e.pioneer,main.querySelector("[data-workcell-map]")?.dataset.station);
+      else if(view==="scene"&&e.scene)loadCatalogRoom(e.scene,main.querySelector("[data-catalog-room]")?.dataset.station);
+      if(old!==lastScope&&!(view==="steps"&&focus))window.scrollTo(0,0);
+      const current=main.querySelector(".op-scene-rail .oc-scroll,.op-library .oc-scroll,.op-rail .oc-scroll");
+      if(current&&old===lastScope)current.scrollTop=scroll;
+      if(current){const item=current.querySelector('[aria-current="true"]');if(item&&(item.offsetTop<current.scrollTop||item.offsetTop+item.offsetHeight>current.scrollTop+current.clientHeight))current.scrollTop=item.offsetTop;}
+      if(view==="steps"&&focus){
+        const element=Array.from(main.querySelectorAll("[data-method-id]")).find(el=>el.dataset.methodId===rid);
+        if(element){element.classList.add("op-selected");element.scrollIntoView({block:"nearest"});}
+      }
+    }
+    main.setAttribute("aria-busy","false");
+  }
+  function setCatalogMethod(domain,category){
+    catalog.domain=domain;catalog.category=category;catalog.page=0;
+    // A method that has only reference experiments brings the references into scope.
+    if(domain&&!catalog.refs&&!facetCount("domain",domain)){
+      const f={...catalog,refs:true};
+      if(Object.entries(portfolio.entries).some(([id,e])=>catalogMatch(id,e,f)))catalog.refs=true;
+    }
+    syncCatalogControls();
+  }
+  function syncCatalogControls(){
+    const method=main.querySelector("#op-method");if(method)method.value=catalog.category||catalog.domain;
+    const refs=main.querySelector("#op-refs");if(refs)refs.checked=catalog.refs;
+    const rm=main.querySelector("#op-room");if(rm)rm.value=catalog.room;
+    const find=main.querySelector("#op-find");if(find)find.value=catalog.term;
+    for(const el of main.querySelectorAll("[data-level]"))el.setAttribute("aria-pressed",String(el.dataset.level===catalog.level));
+    for(const el of main.querySelectorAll("[data-tag]"))el.setAttribute("aria-pressed",String(el.dataset.tag===catalog.tag));
+    for(const button of main.querySelectorAll("button[data-domain]")){
+      const selected=button.dataset.domain===catalog.domain&&(button.hasAttribute("data-sub")?catalog.category===catalog.domain+":"+button.dataset.sub:!catalog.category);
+      button.setAttribute("aria-pressed",String(selected));
+    }
+  }
+  main.addEventListener("toggle",event=>{
+    const d=event.target;
+    if(!d.matches?.(".lt-leaf")||!d.open)return;
+    const body=d.querySelector(".lt-body");
+    if(body&&!body.dataset.filled){const i=d.dataset.lt.indexOf(":");body.innerHTML=libBody(d.dataset.lt.slice(0,i),d.dataset.lt.slice(i+1));body.dataset.filled="1";}
+  },true);
+  main.addEventListener("input",event=>{
+    if(event.target.id==="op-find"){
+      catalog.term=event.target.value;catalog.page=0;refreshCatalogResults();return;
+    }
+    if(event.target.id==="or-step-q"){
+      readinessFilter.q=event.target.value;
+      const q=readinessFilter.q.trim().toLowerCase();
+      for(const li of main.querySelectorAll(".or-steps > .or-step"))li.hidden=!!(q&&!(li.dataset.rq||"").includes(q));
+      return;
+    }
+    if(event.target.id==="op-order-q"){
+      portfolioOrderQuery=event.target.value;
+      const q=portfolioOrderQuery.trim().toLowerCase(), cls=portfolioExecClassFilter;
+      let shown=0, total=0;
+      for(const li of main.querySelectorAll("#op-order-list > li")){
+        total++;
+        const hide=!!((cls&&li.dataset.ocls&&li.dataset.ocls!==cls)||(q&&!(li.dataset.oq||"").includes(q)));
+        li.hidden=hide;if(!hide)shown++;
+      }
+      const cnt=main.querySelector("#op-order-count");if(cnt)cnt.textContent=shown+" / "+total+" 项";
+    }
+  });
+  main.addEventListener("click",event=>{
+    if(event.target.closest("[data-acceptance-csv]")){downloadAcceptance();return;}
+    const jmp=event.target.closest("[data-jump-method]");
+    if(jmp){catalog.domain=jmp.dataset.jumpMethod;catalog.category="";catalog.page=0;location.hash="#portfolio";return;}
+    const clr=event.target.closest("[data-clear-filter]");
+    if(clr){
+      const k=clr.dataset.clearFilter;
+      if(k==="all"){catalog.domain="";catalog.category="";catalog.level="";catalog.refs=false;catalog.room="";catalog.tag="";catalog.term="";}
+      else if(k==="method"||k==="domain"){catalog.domain="";catalog.category="";}
+      else if(k==="refs"){catalog.refs=false;}
+      else if(Object.hasOwn(catalog,k))catalog[k]="";
+      catalog.page=0;syncCatalogControls();refreshCatalogResults();return;
+    }
+    const rfilt=event.target.closest("[data-rfilter]");
+    if(rfilt){readinessFilter.only=rfilt.dataset.rfilter;renderReadiness(readinessFilter.exp);return;}
+    const ltAll=event.target.closest("[data-lt-all]");
+    if(ltAll){const open=ltAll.dataset.ltAll==="open";for(const d of main.querySelectorAll(".lt-leaf:not([hidden])"))d.open=open;return;}
+    if(event.target.closest("[data-show-refs]")){catalog.refs=true;catalog.page=0;syncCatalogControls();refreshCatalogResults();return;}
+    const compact=event.target.closest("[data-dir-compact]");
+    if(compact){
+      const on=compact.getAttribute("aria-pressed")!=="true";
+      compact.setAttribute("aria-pressed",String(on));compact.textContent=on?"展开到具体方法":"只看到方法类";
+      main.querySelector(".op-dir-body")?.classList.toggle("op-dir-compact",on);return;
+    }
+    const pstd=event.target.closest("[data-pstd]");
+    if(pstd){portfolioStandardFilter=pstd.dataset.pstd;render();return;}
+    const ecls=event.target.closest("[data-exec-class]");
+    if(ecls){portfolioExecClassFilter=ecls.dataset.execClass;render();return;}
+    const togAll=event.target.closest("[data-toggle-all-steps]");
+    if(togAll){
+      const open=togAll.dataset.toggleAllSteps==="open";
+      for(const d of main.querySelectorAll(".op-detail .op-lines details.op-expand"))d.open=open;
+      togAll.dataset.toggleAllSteps=open?"close":"open";
+      togAll.textContent=open?"收起全部":"展开全部";
+      return;
+    }
+    const button=event.target.closest("[data-domain],[data-page],[data-level],[data-tag]");if(!button)return;
+    if(button.hasAttribute("data-level")){
+      catalog.level=button.dataset.level;catalog.page=0;
+      for(const el of main.querySelectorAll("[data-level]"))el.setAttribute("aria-pressed",String(el===button));
+    }else if(button.hasAttribute("data-tag")){
+      const tag=button.dataset.tag;
+      catalog.tag=button.classList.contains("op-tag-pill")&&catalog.tag===tag?"":tag;catalog.page=0;
+      for(const el of main.querySelectorAll("[data-tag]"))el.setAttribute("aria-pressed",String(el.dataset.tag===catalog.tag));
+    }else if(button.hasAttribute("data-domain")){
+      const domain=button.dataset.domain;
+      setCatalogMethod(domain,button.hasAttribute("data-sub")?domain+":"+button.dataset.sub:"");
+    }else catalog.page+=Number(button.dataset.page);
+    refreshCatalogResults();
+    if(button.classList.contains("op-dir-line")||button.classList.contains("op-tag-pill")){
+      const results=main.querySelector("#op-results");
+      results.focus({preventScroll:true});
+      if(results.getBoundingClientRect().top<0||results.getBoundingClientRect().top>innerHeight*.8)results.scrollIntoView({block:"start"});
+    }
+    if(button.hasAttribute("data-page"))(main.querySelector('[data-page="'+button.dataset.page+'"]:enabled')||main.querySelector("[data-page]:enabled"))?.focus({preventScroll:true});
+  });
+  main.addEventListener("change",event=>{
+    if(event.target.matches("[data-op-route]"))location.hash=event.target.value;
+    if(event.target.id==="op-method"){
+      const v=event.target.value;
+      setCatalogMethod(v.includes(":")?v.split(":")[0]:v,v.includes(":")?v:"");
+      refreshCatalogResults();
+    }
+    if(event.target.id==="op-refs"){catalog.refs=event.target.checked;catalog.page=0;refreshCatalogResults();}
+    if(event.target.id==="op-room"){catalog.room=event.target.value;catalog.page=0;refreshCatalogResults();}
+  });
+  let focusTaskAfterRender=null;
+  function render() {
+    stopMotion();stopRoom();
+    const oldScope=lastScope;
+    const oldList=main.querySelector(".oc-scroll");
+    const listTop=oldList ? oldList.scrollTop : 0;
+    let ids=[];
+    try { ids=location.hash.slice(1).split("/").map(decodeURIComponent); } catch (_) { /* default view */ }
+    if((!ids[0]||ids[0]==="portfolio")&&portfolio){
+      if(ids[1]==="readiness")renderReadiness(ids[2]);
+      else if(ids[1]==="libraries")renderLib(ids[2],ids[3],ids[4]);
+      else renderPortfolio(ids[1],ids[2],ids[3],ids[4]);
+      return;
+    }
+    active=cases.find(c=>c.id===ids[0])||cases[0];
+    const tabs=Object.entries(sections).filter(([id])=>(id!=="hierarchy"||active.hierarchy)&&(id!=="library"||active.library)&&(!["tasks","atoms"].includes(id)||active.science));
+    tab=tabs.some(([id])=>id===ids[1])?ids[1]:"steps";
+    selected=ids[2]||"";
+    if(lastScope!==active.id+"/"+tab){group="";query="";}
+    lastScope=active.id+"/"+tab;
+    const area=({protocol:protocolView,scene:sceneView,steps:semanticSteps,hierarchy:hierarchyView,tasks:experimentTasks,atoms:experimentAtoms,library:executionLibrary,units:captureView,receipt:receiptView})[tab]();
+    const typeView=tab==="library"&&active.generalTypes&&selected!=="method"&&!selected.startsWith("task-")&&selected.split(".")[0]!=="matrix";
+    const heading=typeView?'<section class="oh-header"><div><span>实验任务库</span><h1>通用子任务类别库</h1></div><p>当前实验实例 · '+esc(active.title)+'</p></section>':
+      active.guide&&["scene","steps","hierarchy","tasks","atoms","library","units"].includes(tab)
+      ?'<section class="oh-header"><div><span>实验任务库</span><h1>'+esc(active.title)+'</h1></div><p>'+(active.science?active.science.flow.scientific_order.length+' 个科学子任务 · '+active.science.instances.length+' 个执行子任务 · '+Object.values(active.science.coverage.standards).map(s=>s.title+" "+Object.values(active.science.coverage.contracts).filter(d=>s.classes.includes(d.execution_class)).length).join(" / ")+' · '+Object.keys(active.science.operations).length+' 种原子操作':active.guide.phases.length+' 个科学任务组')+'</p></section>':hero();
+    main.innerHTML=(portfolio?'<div class="op-crumb">'+portfolioLink("","","实验清单")+' / 论文参考</div>':'')+heading+
+      '<nav class="oc-nav" aria-label="实验栏目">'+tabs.filter(([k])=>Object.hasOwn(views,k)).map(([key])=>
+      anchor(target(key),views[key],"",key===tab)).join("")+'</nav>'+area+
+      (tab==="protocol"?'<details class="oc-panel"><summary>参考计划包资料</summary><div class="oc-buttons">'+jump("units","","采集单元")+jump("receipt","","运行回执")+jump("library","","通用子任务类别库")+'</div></details>':'');
+    if(tab==="steps"){
+      if(active.guide)main.insertAdjacentHTML("beforeend",'<details class="oc-panel oh-search"><summary>查找执行步骤</summary><div class="oc-filter"><label for="oc-query">步骤编号、名称或执行者</label><input type="search" id="oc-query" value="'+esc(query)+'"><small id="step-count"></small></div><div id="step-list" class="oc-scroll"></div></details>');
+      filterList();
+    }
+    const list=main.querySelector(".oc-scroll");
+    if(list) {
+      if(oldScope===lastScope)list.scrollTop=listTop;
+      const row=list.querySelector('[aria-current="true"]');
+      if(row) {
+        const delta=row.getBoundingClientRect().top-list.getBoundingClientRect().top;
+        if(delta<0||delta+row.offsetHeight>list.clientHeight)list.scrollTop+=delta;
+      }
+    }
+    if(tab==="protocol"&&selected) {
+      const card=[...main.querySelectorAll(".oc-cardgrid article")].find(el=>el.querySelector("small").textContent.startsWith(selected+" ·"));
+      if(card){card.classList.add("oc-highlight");card.scrollIntoView({block:"nearest"});}
+    }
+    if(focusTaskAfterRender&&tab==="scene"){
+      const link=main.querySelector('.oh-rail [aria-current="true"]');
+      if(window.matchMedia("(max-width:760px)").matches){
+        const panel=main.querySelector(".oh-map-panel");
+        if(panel){panel.tabIndex=-1;panel.focus({preventScroll:true});panel.scrollIntoView({block:"start"});}
+      }else if(link)link.focus({preventScroll:true});
+    }
+    if(tab==="library"&&selected.startsWith("matrix.")&&window.matchMedia("(max-width:760px)").matches){
+      const details=main.querySelector("#stage-types");
+      if(details){details.focus({preventScroll:true});details.scrollIntoView({block:"start"});}
+    }
+    focusTaskAfterRender=null;
+    if(main.querySelector("#ot-body"))updateMotion(driving.index);
+    document.title=(views[tab]||sections[tab])+" · "+active.title+" · OminiLab";
+    main.setAttribute("aria-busy","false");
+  }
+  main.addEventListener("click",event=>{
+    if(event.target.closest("#ot-play")){playMotion();return;}
+    const taskLink=event.target.closest(".oh-scene [data-task], .oh-scene [data-science-task]");
+    if(taskLink&&!event.metaKey&&!event.ctrlKey&&!event.shiftKey&&!event.altKey&&taskLink.hash!==location.hash)focusTaskAfterRender=taskLink.dataset.scienceTask||taskLink.dataset.task;
+    const wp=event.target.closest("[data-waypoint]");
+    if(wp){const sc=main.querySelector(".oa-waypoints").scrollTop;mapState.wp=Number(wp.dataset.waypoint);const leg=active.room.legs.find(l=>l.id===main.querySelector("#ot-body")?.dataset.legId);if(leg)driving.index=leg.segments[mapState.wp-1]?.trace_end||0;render();main.querySelector(".oa-waypoints").scrollTop=sc;main.querySelector('[data-waypoint="'+mapState.wp+'"]').focus({preventScroll:true});return;}
+    const download=event.target.closest("[data-export]");
+    if(download){downloadUnit(download.dataset.export);return;}
+    const b=event.target.closest("[data-step],[data-unit],[data-leg],[data-run]");
+    if(b)location.hash=target(tab,b.dataset.step||b.dataset.unit||b.dataset.leg||b.dataset.run);
+  });
+  main.addEventListener("submit",compute);
+  main.addEventListener("input",event=>{if(event.target.id==="ot-progress"){stopMotion();updateMotion(Number(event.target.value));}if(event.target.id==="oc-query"){query=event.target.value;filterList();}});
+  function updateMapControls(id){
+    render();
+    const input=main.querySelector("#"+id),fold=input.closest("details");
+    if(fold)fold.open=true;
+    input.focus({preventScroll:true});
+  }
+  main.addEventListener("change",event=>{
+    if(event.target.id==="ot-leg"){driving.leg=event.target.value;driving.index=0;render();}
+    if(event.target.id==="scene-task-select")location.hash=target("scene",event.target.value);
+    if(event.target.id==="oa-track"){mapState.track=event.target.checked;updateMapControls("oa-track");}
+    if(event.target.id==="oa-step")location.hash=target("scene",event.target.value);
+    if(event.target.id==="oa-item"){mapState.item=event.target.value;mapState.track=true;render();main.querySelector("#oa-item").focus({preventScroll:true});}
+    if(event.target.id==="oa-zoom"){mapState.zoom=event.target.checked;updateMapControls("oa-zoom");}
+    if(event.target.id==="oa-all"){mapState.showAll=event.target.checked;updateMapControls("oa-all");}
+    if(event.target.id==="oa-zone"){mapState.zone=event.target.checked;updateMapControls("oa-zone");}
+    if(event.target.id==="oc-group"){group=event.target.value;filterList();}
+    if(event.target.id==="casepick")location.hash="#"+encodeURIComponent(event.target.value)+"/steps";
+  });
+  async function loadData(){
+    // The library data is large; read the gzip copy where the browser can decompress it.
+    if(typeof DecompressionStream==="function"){
+      try{const r=await fetch("data/orchestration.json.gz");
+        if(r.ok&&r.body)return JSON.parse(await new Response(r.body.pipeThrough(new DecompressionStream("gzip"))).text());}catch(_){/* fall back to the plain file */}
+    }
+    const response=await fetch("data/orchestration.json");
+    if(!response.ok)throw Error("data");
+    return response.json();
+  }
+  function compactPlans(p){
+    // Juice-standard plans are stored without fields that follow from the rest (tools/step1/apply_juice_plans.py).
+    for(const e of Object.values(p.entries)){
+      const m=e.method_plan;if(!m||!m.compact)continue;
+      let prev=null;
+      for(const r of m.instances){
+        r.scope=r.scope||m.scope;
+        r.on_unknown=r.on_unknown||(r.actor==="mobile"||r.actor==="instrument"?"REQUIRE_OBSERVATION":"HALT_AND_RECONCILE_LEDGER");
+        if(!r.predecessors)r.predecessors=prev?[prev]:[];prev=r.id;
+        if(!r.scientific_owners)r.scientific_owners=/^ROOM0/.test(r.owner)?[]:[r.owner];
+        if(!r.source)r.source=r.step1_fragment||r.owner;
+        const a=r.arguments;if(a.material_bindings&&!a.labware)a.labware=[...new Set(a.material_bindings.map(b=>b.container_id))].sort();
+      }
+      if(!m.blocked_source_fragments)m.blocked_source_fragments=m.instances.filter(r=>r.qualification_status).map(r=>({source:r.step1_fragment||r.owner,title:r.title,reasons:[r.qualification_status]}));
+    }
+  }
+  try {
+    const data=await loadData(); cases=data.cases; portfolio=data.portfolio; compactPlans(portfolio); loadRooms1();
+    if(data.version!==1 || !Array.isArray(cases)||!cases.length)throw Error("format");
+    render();
+    window.addEventListener("hashchange",render);
+  } catch (_) {
+    main.innerHTML='<section class="oc-panel"><h2>编排数据暂时无法载入</h2><p>请刷新页面重试。</p></section>';
+    main.setAttribute("aria-busy","false");
+  }
+})();

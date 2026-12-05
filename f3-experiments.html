@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"><meta name="ol-build" content="f2227005"><meta name="robots" content="noindex, nofollow">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>实验调试台 · OminiLab</title>
+<link rel="stylesheet" href="assets/style.css"><link rel="stylesheet" href="assets/f3-experiments.css">
+<script type="importmap">{"imports":{"three":"./assets/vendor/three/three.module.min.js","three/addons/":"./assets/vendor/three/addons/"}}</script>
+</head>
+<body class="f3">
+<header class="mast"><a class="wordmark" href="tasklib.html"><i aria-hidden="true"></i>OminiLab</a><span class="mast-div"></span><span>实验调试台</span><div class="mast-end top-right"><a href="tasklib.html">子任务类别库 ↗</a></div></header>
+<p id="load" role="status">正在读取实验目录…</p>
+<div class="desk" id="desk" hidden>
+<aside class="rail">
+<label for="experiment">完整实验</label><select id="experiment"></select>
+<nav aria-label="实验范围"><button id="whole" type="button">完整实验</button><h2>子场景</h2><div id="stages"></div></nav>
+<div class="rail-foot"><b id="rail-room">FR3 称量工位</b><span id="rail-tier">Isaac Sim 5.1 · 固定大场景</span></div>
+</aside>
+<main>
+<div class="crumb"><a href="tasklib.html">实验库</a><span>/</span><a id="run"></a><span>/</span><button id="parent-exp">完整实验</button><span>/</span><span id="crumb-scope"></span></div>
+<div class="heading"><div><h1 id="title"></h1><p id="goal"></p></div><a id="rerun" class="action" href="https://github.com/asimfish/ominilab-status-src/issues/new?template=f3-collection.yml">申请原生重跑 ↗</a></div>
+<div class="quick-views"><button id="gallery-jump">查看子场景视频 ↓</button><button id="verify-jump" hidden>查看冷启动验收 ↓</button><button id="full-debug">完整场景 3D 调试 ↗</button></div>
+<div class="stats" id="metrics"></div>
+<section class="sequence" aria-label="子场景在完整实验中的位置"><div><h2>完整实验时间线</h2><output id="scope-time"></output></div><nav id="sequence" aria-label="按原生时长选择子场景"></nav></section>
+<div class="workspace">
+<section class="monitor panel" aria-label="场景查看与调试">
+<div class="panel-head"><h2 id="monitor-title">完整实验</h2><div class="switch" aria-label="查看模式"><button id="film" type="button">视频</button><button id="replay" type="button">逐帧</button><button id="debug" type="button">在线 3D 调试</button></div></div>
+<div class="viewport" id="viewport">
+<video id="clip" controls playsinline preload="metadata" aria-label="所选实验或子场景的视频"></video><canvas id="picture" hidden width="400" height="300" aria-label="当前原生相机画面"></canvas><div id="filmstrip" aria-label="同帧其他机位"></div><div id="world" hidden></div>
+<div class="view-label" id="view-label"></div><div class="scope-label" id="view-scope"></div><div id="view-error" role="status" hidden></div>
+</div>
+<div id="clip-info"><div><b id="clip-name"></b><span id="clip-caption"></span></div><a id="clip-save" download>下载 MP4 ↓</a></div>
+<div class="view-choices" id="cameras" aria-label="相机选择"></div>
+<div id="world-tools" hidden>
+<div class="view-choices"><label for="layer">显示</label><select id="layer"><option value="model">模型</option><option value="active">可调部件</option><option value="both">模型＋碰撞</option><option value="col">仅碰撞</option></select><select id="col-color" aria-label="碰撞体着色" disabled><option value="type">按形状着色</option><option value="part">按部件着色</option></select><button id="robot" aria-pressed="true">机器人</button><button id="shell" aria-pressed="false">外墙与顶棚</button><button id="path-toggle" aria-pressed="true">样品轨迹</button></div>
+<div class="view-choices"><button data-focus="work">当前工位</button><button data-focus="room">整间实验室</button><select id="object-pick" aria-label="定位场景对象"><option value="">定位场景对象…</option></select><button id="fs">全屏</button></div>
+<p id="world-meta" role="status"></p><details class="navigation-help"><summary>3D 导航操作</summary>左键旋转，中键平移，滚轮缩放。右键环视，WASD 移动，Q/E 升降，Shift 加速。双击靠近对象，F 回到当前范围。</details>
+</div>
+<div class="transport" id="transport"><button id="prev" title="上一帧" aria-label="上一帧">‹</button><button id="play">播放</button><button id="next" title="下一帧" aria-label="下一帧">›</button><input id="seek" type="range" min="0" value="0" aria-label="按原生时间定位"><output id="time"></output><select id="speed" aria-label="播放速度"><option value="0.5">0.5×</option><option value="1" selected>1×</option><option value="2">2×</option><option value="4">4×</option></select></div>
+</section>
+<section class="inspect panel" aria-label="当前帧遥测"><div class="panel-head"><h2>帧检查器</h2><span class="dot-label">原生记录</span></div><div class="inspect-content">
+<div class="eyelabel" id="primary-label">天平示值</div><div id="reading"></div><div id="balance-status"></div>
+<dl id="telemetry"></dl>
+<div class="trend"><div><label id="trend-label">净质量轨迹</label><output id="trend-span"></output></div><canvas id="trend" width="560" height="100" aria-label="所选时段遥测曲线，点选时间可跳帧"></canvas></div>
+<div class="break" id="pose-editor" hidden><label for="joint">关节试调 · 本地运动学</label><select id="joint" aria-label="试调关节"></select><div class="pose-row"><input id="angle" type="range" step="0.005" aria-label="关节目标角"><output id="angle-value"></output></div><button id="restore">还原记录姿态</button><p id="picked" aria-live="polite"></p></div>
+<div class="break"><label for="breakpoint">运行至任务断点</label><select id="breakpoint"></select><button id="go-break">运行至断点</button><p id="break-status" role="status"></p></div>
+</div></section>
+</div>
+<section class="scene-library" aria-labelledby="gallery-title"><div class="library-head"><h2 id="gallery-title">子场景视频</h2><span id="gallery-count"></span></div><div id="scene-gallery"></div></section>
+<section class="verify" id="verify" aria-labelledby="verify-title" hidden><div class="library-head"><h2 id="verify-title">冷启动验收</h2><div id="verify-count" class="vcounts"></div></div><p id="verify-method" class="verify-method"></p><div id="verify-notes" class="verify-notes"></div><button id="verify-export" class="link-button" type="button">导出验收明细 JSON ↓</button><div id="verify-detail" class="panel verify-detail" hidden></div><div class="panel verify-panel" id="verify-table"><div class="table-wrap"><table><thead><tr><th>子场景</th><th>方式</th><th>结论</th><th>执行行</th><th>入口还原</th><th>出口底盘</th><th>物体出口最大</th><th>说明</th></tr></thead><tbody id="verify-rows"></tbody></table></div></div></section>
+<div class="lower"><section class="panel task-panel"><div class="panel-head"><h2 id="task-title">任务序列</h2><span id="task-total"></span></div><div class="table-wrap"><table><thead><tr><th>任务</th><th>时段 / s</th><th>记录</th><th>帧组</th></tr></thead><tbody id="tasks"></tbody></table></div></section>
+<section class="panel data-panel"><div class="panel-head"><h2>所选数据</h2></div><div class="data-body"><h3 id="data-title"></h3><p id="data-note"></p><a class="action primary" id="download">下载数据 ZIP ↓</a><button id="export-trace" class="scope-debug">导出此范围的调试数据 JSON ↓</button><button id="scope-debug" class="scope-debug">在完整场景中调试此段 ↗</button><button id="locate" class="scope-debug" hidden>在完整实验中定位此帧 ↗</button><a id="receipt">查看实验回执 ↗</a><a id="job">查看采集作业 ↗</a><a id="share" href="#">当前视图链接 ↗</a><details><summary>当前任务的请求与验收</summary><pre id="proof"></pre></details></div></section></div>
+<footer><span>OminiLab · 原生实验数据</span><a href="https://github.com/asimfish/ominilab-status-src/issues?q=is%3Aissue+label%3Af3-native-collection">采集队列 ↗</a> <a href="https://github.com/asimfish/ominilab-status-src/releases/tag/f3-phase011-reference-20261104">历史对照 ↗</a></footer>
+</main></div>
+<script src="secure.js" data-load="assets/f3-experiments.js"></script>
+</body></html>

@@ -1,0 +1,58 @@
+.gs-page {min-height:100vh}
+.gs-wrap {width:min(1240px,calc(100% - 56px));margin:auto}
+.gs-top {display:flex;align-items:center;gap:24px;min-height:62px}
+.gs-brand {font:600 22px var(--display);letter-spacing:-.05em;color:var(--text);text-decoration:none}
+.gs-crumb {display:flex;gap:12px;align-items:center;padding-left:22px;border-left:1px solid var(--border);font-size:13px;color:var(--text-2)}
+.gs-crumb a {color:inherit}
+.gs-top .top-right {margin-left:auto}
+.gs-page main {padding:32px 0 48px}
+.gs-page h1 {font-size:clamp(30px,4vw,45px);line-height:1.2;letter-spacing:-.04em;margin:0}
+.gs-lede {color:var(--text-2);margin:9px 0 24px}
+.gs-page h2,.gs-page h3 {margin:0;line-height:1.35}
+.gs-page h2 {font-size:20px}
+.gs-page h3 {font-size:16px}
+.gs-metrics {display:grid;grid-template-columns:repeat(4,1fr);margin:0 0 17px;background:var(--surface);border:1px solid var(--border);border-radius:12px}
+.gs-metrics div {padding:13px 22px}
+.gs-metrics div+div {border-left:1px solid var(--border)}
+.gs-metrics dt,.gs-label,.gs-meta,.gs-note {color:var(--text-2);font-size:13px}
+.gs-metrics dd {font:600 30px/1.2 var(--display);margin:3px 0 0;font-variant-numeric:tabular-nums}
+.gs-tabs {display:flex;border-bottom:1px solid var(--border);gap:24px;margin:0 0 18px}
+.gs-tabs button {border:0;border-bottom:3px solid transparent;padding:10px 2px;background:none;color:var(--text-2);font:inherit;font-weight:600;cursor:pointer}
+.gs-tabs button[aria-pressed=true] {color:var(--s3);border-color:var(--s3)}
+.gs-grid {display:grid;grid-template-columns:minmax(225px, .75fr) minmax(0,2.45fr);gap:18px;align-items:start}
+.gs-sidebar,.gs-inspector,.gs-coverage {border:1px solid var(--border);border-radius:12px;background:var(--surface);min-width:0}
+.gs-sidebar {padding:20px;position:sticky;top:78px}
+.gs-sidebar label,.gs-sidebar legend,.gs-phase legend {display:block;color:var(--text-2);font-size:13px;font-weight:600;margin-bottom:5px}
+.gs-sidebar label {margin-top:17px}
+.gs-page select {width:100%;max-width:100%;font:inherit;color:var(--text);background:var(--surface-2);border:1px solid var(--border);padding:8px;border-radius:6px}
+.gs-page fieldset {border:0;padding:0;min-width:0;margin:16px 0 0}
+.gs-segment {display:flex;gap:4px;flex-wrap:wrap}
+.gs-segment button,.gs-linkbtn {background:var(--surface-2);color:var(--text);border:1px solid var(--border);font:inherit;font-size:13px;cursor:pointer;border-radius:6px;padding:6px 11px}
+.gs-segment button[aria-pressed=true] {color:var(--s3);border-color:var(--s3);font-weight:600}
+.gs-rule {border-top:1px solid var(--border);margin:22px 0 15px}
+.gs-kv {display:grid;grid-template-columns:auto minmax(0,1fr);gap:7px 9px;margin:0;font-size:13px}
+.gs-kv dt {color:var(--text-2)}
+.gs-kv dd {margin:0;text-align:right;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
+.gs-head,.gs-body {padding:18px 20px}
+.gs-head {display:flex;align-items:baseline;justify-content:space-between;flex-wrap:wrap;gap:5px 14px}
+.gs-meta,.gs-note {margin:4px 0}.gs-meta code,.gs-kv code {font-size:12px}
+.gs-video {margin:0;background:#191c21;color:#f3f4f6}
+.gs-video video {width:100%;display:block;aspect-ratio:1280 / 600;background:#16181a}
+.gs-video figcaption {font-size:12px;padding:7px 16px;color:#e0e2e5}
+.gs-absent {padding:21px;background:var(--surface-2);border-block:1px solid var(--border)}
+.gs-absent p {margin:0 0 8px}
+.gs-stats {display:flex;flex-wrap:wrap;gap:8px 22px;color:var(--text-2);font-size:13px;margin:0 0 14px}
+.gs-stats strong {color:var(--text);font-size:16px;font-variant-numeric:tabular-nums}
+.gs-tablewrap {overflow-x:auto;margin-top:9px}
+.gs-page table {border-collapse:collapse;font-size:13px;width:100%;font-variant-numeric:tabular-nums}
+.gs-page th,.gs-page td {text-align:left;padding:8px;border-bottom:1px solid var(--border);white-space:nowrap}
+.gs-page th {font-weight:600;color:var(--text-2);background:var(--surface-2)}
+.gs-page td code {font-size:12px}
+.gs-body details {margin:14px 0 0;color:var(--text-2);font-size:13px}
+.gs-page summary {cursor:pointer;font-weight:600}
+.gs-page pre {overflow:auto;line-height:1.6;font-size:12px;background:var(--surface-2);padding:10px;border-radius:6px}
+.gs-dl {margin-top:14px}.gs-coverage {margin-top:18px;padding:14px 20px}
+.gs-coverage small {display:block;margin-top:8px;overflow-wrap:anywhere;color:var(--text-2)}
+.gs-page button:focus-visible,.gs-page select:focus-visible,.gs-page a:focus-visible,.gs-page summary:focus-visible {outline:2px solid var(--accent);outline-offset:2px}
+@media(max-width:760px){.gs-wrap{width:calc(100% - 28px)}.gs-top{gap:10px}.gs-crumb{padding-left:10px;gap:6px}.gs-grid{grid-template-columns:1fr}.gs-sidebar{position:static;padding:14px}.gs-sidebar .gs-rule{margin:12px 0}.gs-metrics div{padding:9px}.gs-metrics dd{font-size:23px}.gs-metrics dt{font-size:12px}.gs-head,.gs-body{padding:14px}.gs-page main{padding-top:22px}.gs-inspector{overflow:hidden}.gs-crumb span:last-child{display:none}}
+@media(max-width:430px){.gs-metrics{grid-template-columns:repeat(2,1fr)}.gs-metrics div:nth-child(3){border-left:0}.gs-metrics div:nth-child(n+3){border-top:1px solid var(--border)}.gs-top{flex-wrap:wrap}.gs-crumb span{display:none}}

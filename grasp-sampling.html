@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="ol-build" content="f2227005">
+<meta name="robots" content="noindex, nofollow">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>自动手势采样 · OminiLab</title>
+<link rel="stylesheet" href="assets/style.css">
+<link rel="stylesheet" href="assets/grasp-sampling.css">
+</head>
+<body class="gs-page">
+<header class="top"><div class="gs-wrap gs-top">
+<a href="agents.html" class="gs-brand">OminiLab</a>
+<nav class="gs-crumb" aria-label="当前位置"><a href="index.html#grasp">Step 3 · 抓取</a><span aria-hidden="true">/</span><span>自动手势采样</span></nav>
+<div class="top-right"><button class="icon-btn" id="themeBtn" type="button">◐ Auto</button></div>
+</div></header>
+<main class="gs-wrap">
+<h1>自动手势采样</h1>
+<p class="gs-lede">查看蒙特卡洛生成的抓姿候选，以及经 Isaac Sim 独立复跑验证的左右手取放样本。</p>
+<p id="gs-status" role="status">正在读取 F2 发布数据…</p>
+<div id="gs-panel" hidden>
+<dl class="gs-metrics" id="gs-metrics"></dl>
+<nav class="gs-tabs" aria-label="采样数据"><button type="button" data-view="samples">已验收样本</button><button type="button" data-view="candidates">采样候选</button></nav>
+<div class="gs-grid">
+<aside class="gs-sidebar">
+<h2>物体与手别</h2>
+<label for="gs-asset">物体</label><select id="gs-asset"></select>
+<fieldset><legend>源手模型</legend><div id="gs-hands" class="gs-segment"></div></fieldset>
+<div id="gs-selector"></div>
+<div class="gs-rule"></div><div id="gs-context"></div>
+</aside>
+<section class="gs-inspector" aria-label="所选记录"><div id="gs-detail"></div></section>
+</div>
+<details class="gs-coverage"><summary>各物体的验收范围与发布版本</summary><div id="gs-coverage"></div></details>
+</div>
+</main>
+<script src="secure.js" data-load="assets/common.js assets/grasp-sampling.js"></script>
+</body></html>
