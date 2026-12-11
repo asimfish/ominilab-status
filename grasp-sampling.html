@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="ol-build" content="2ad3fa81">
+<meta name="robots" content="noindex, nofollow">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>自动手势采样 · OminiLab</title>
+<link rel="stylesheet" href="assets/style.css">
+<link rel="stylesheet" href="assets/grasp-sampling.css">
+<link rel="stylesheet" href="assets/front-trials.css">
+</head>
+<body class="gs-page">
+<header class="top"><div class="gs-wrap gs-top">
+<a href="agents.html" class="gs-brand">OminiLab</a>
+<nav class="gs-crumb" aria-label="当前位置"><a href="index.html#grasp">Step 3 · 抓取</a><span aria-hidden="true">/</span><span>自动手势采样</span></nav>
+<div class="top-right"><button class="icon-btn" id="themeBtn" type="button">◐ Auto</button></div>
+</div></header>
+<main class="gs-wrap">
+<h1>自动手势采样</h1>
+<p class="gs-lede">查看 Isaac Sim 中的抓取、悬停和放回过程，按物体比较重复试验和采样速度。</p>
+<nav class="gb-nav" aria-label="本页导航"><a href="#front-camera">实抓录像与验收</a><a href="#previous-experiments">历史实验与手势库</a></nav>
+<section id="front-camera" class="gb-area front-block" aria-labelledby="front-title">
+<h2 id="front-title">Isaac Sim 抓取录像与接触点</h2>
+<div id="front-content" aria-live="polite">正在读取原生试验记录…</div></section>
+<details id="previous-experiments" class="gb-area"><summary>历史实验与手势库</summary>
+<section id="simulation" class="gb-area" aria-labelledby="gb-title">
+<h2 id="gb-title">仿真回放</h2>
+<p id="gb-status" role="status">正在读取仿真记录…</p>
+<div id="gb-view" hidden>
+<div class="gb-controls"><label>物体<select id="gb-asset"></select></label><label>手臂与手<select id="gb-side"></select></label><label>位姿与试验<select id="gb-pose"></select></label></div>
+<div class="gb-stage"><video id="gb-film" controls playsinline preload="metadata" aria-label="所选物体和抓姿的仿真视频"></video><div id="gb-film-info" aria-live="polite"></div></div>
+</div></section>
+<section class="gb-area" id="repeat-trials"><h2>重复抓取</h2>
+<p>每件器皿预排 10 次，左手和右手各 5 次。固定该手控制器，每次改变物体初始位置（X、Y 各 ±2 mm）和朝向（±3°）。</p>
+<p>抓起要求物体升高至少 25 mm，同时接触手、脱离桌面。悬停要求此状态连续保持 0.5 秒。完整取放还要求水平搬运至少 20 mm，放回误差不超过 15 mm，松手后在初始高度 ±5 mm 内稳定至少 0.25 秒。</p>
+<p id="gb-count" class="gb-note"></p><div id="gb-trials"></div>
+<div id="gb-load"></div>
+<details class="gb-details"><summary>查看逐次结果、初始位姿与失败原因</summary><div id="gb-runs"></div></details></section>
+<section class="gb-area" id="sampling-speed"><h2>采样效率</h2><div id="gb-near"></div><h3>从物体表面重新拟合手势</h3><p id="gb-version"></p><p>冷启动计时从启动采样进程开始，到写出该手候选结束，包含几何加载与拟合。每个物体用两只手、每手三个固定随机种子，采样预算相同。零候选和异常运行的耗时均计入吞吐量。</p><p>测量机器为 Xeon Platinum 8558P，共享 CPU。以下时间包含其他作业并发时的等待，同一物体在不同运行中可能有波动。</p><div id="gb-speed"></div>
+<details class="gb-details"><summary>按手别查看相同种子的采样器对照</summary><div id="gb-comparison"></div></details>
+<details class="gb-details"><summary>新生成候选的首个执行结果</summary><p>固定种子 120901，每件有可采表面的玻璃器材每只手取第一个候选，送入正式路径规划和原生仿真。这里保留空批次、路径规划失败和仿真失败。</p><div id="gb-fresh"></div></details>
+<details class="gb-details" id="gb-local"><summary>同手模板的快速位姿采样</summary>
+<p>选定器皿与手后，在附近新位姿生成手掌、闭合关节和指垫接触目标。预载模板保留源网格面和外法线；原生悬停模板取连续稳持半秒时的实测关节角，按手指保留压力最大的接触点及对器皿施力的方向。新候选还需逆运动学与物理试验。</p>
+<div class="gb-controls"><label>器皿与手<select id="gb-local-choice"></select></label><label>随机种子<input type="number" id="gb-local-seed" min="0" max="4294967295" value="120909"></label><button type="button" id="gb-local-generate">生成位姿候选</button></div>
+<div id="gb-local-result" aria-live="polite"></div><div id="gb-local-speed"></div></details>
+<a href="data/grasp-benchmark.json" download="grasp-benchmark.json">下载逐次试验、计时和视频索引（JSON）</a></section>
+<h2 id="gesture-library">手势与接触关键点</h2>
+<p id="gs-status" role="status">正在读取 F2 发布数据…</p>
+<div id="gs-panel" hidden>
+<dl class="gs-metrics" id="gs-metrics"></dl>
+
+<section class="gs-step" aria-labelledby="gs-step1">
+<h2 id="gs-step1"><span class="gs-num">1</span>选择手</h2>
+<div class="gs-handbar" id="gs-hands" role="group" aria-label="手别"></div>
+</section>
+
+<section class="gs-step" aria-labelledby="gs-step2">
+<div class="gs-steprow"><h2 id="gs-step2"><span class="gs-num">2</span>选择物体</h2>
+<div class="gs-filter" role="group" aria-label="抓取方式" id="gs-families"></div></div>
+<div class="gs-objects" id="gs-objects"></div>
+</section>
+
+<section class="gs-step" aria-labelledby="gs-step3">
+<h2 id="gs-step3"><span class="gs-num">3</span>选择物体位姿，查看手势与关键点</h2>
+<div class="gs-grid">
+<aside class="gs-poses" aria-label="物体位姿"><div id="gs-poses"></div></aside>
+<section class="gs-inspector" aria-live="polite"><div id="gs-detail"></div></section>
+</div>
+</section>
+
+<details class="gs-coverage"><summary>各物体的验收范围与发布版本</summary><div id="gs-coverage"></div></details>
+</div>
+</details>
+</main>
+<script src="secure.js" data-load="assets/common.js assets/grasp-sampling.js assets/grasp-pose-sampler.js assets/grasp-benchmark.js assets/glass-trials.js"></script>
+</body></html>
