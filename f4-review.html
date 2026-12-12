@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="ol-build" content="5945691f">
+  <meta name="robots" content="noindex, nofollow">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>实验复评 · OminiLab</title>
+  <link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+  <main class="wrap" style="max-width:56rem;padding-block:2rem">
+    <nav><a href="vanguard.html">← 先锋实验</a></nav>
+    <h1>从原始记录复跑评分</h1>
+    <label for="experiment">实验</label>
+    <select id="experiment"><option value="iodine_clock">碘钟</option><option value="solgel">Sol-gel</option></select>
+    <p id="source"></p>
+    <button type="button" id="score" disabled>运行 F4 评分</button>
+    <p id="status" role="status" aria-live="polite"></p>
+    <p id="result"></p>
+    <p><a id="report" hidden>下载本次 JSON 报告</a></p>
+    <details><summary>离线复跑</summary>
+      <p><a href="data/f4-review.zip" download>下载两项实验的评分器与原始输入</a>，解压后用 Python 3 运行以下命令。</p>
+      <pre><code>python3 -IB replay.py reports</code></pre>
+    </details>
+  </main>
+  <script src="secure.js" data-load="data/f4_reviews.js assets/f4-review.js"></script>
+</body>
+</html>
