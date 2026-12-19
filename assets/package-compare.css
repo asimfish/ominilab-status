@@ -1,0 +1,78 @@
+/* 逐项对照子页（package-compare.html）：沿用 style.css 与 datasets.css，这里只补对照表与查看器 */
+main.pc,.pc #view {grid-template-columns:minmax(0,1fr)}  /* 长行只在代码框里横向滚动，不撑宽页面 */
+.pc #view > *,.pc-viewer > * {min-width:0}
+.pc-back {margin:.2rem 0 1rem}
+.pc-pick {display:flex;flex-wrap:wrap;gap:.8rem 1.6rem;align-items:flex-end}
+.pc-pick .ds-select {flex-direction:column;align-items:flex-start;gap:.3rem;min-width:0;max-width:100%}
+.pc-pick select {max-width:100%}
+.pc .pc-note {color:var(--text-2);font-size:.85rem;margin:.35rem 0 0;line-height:1.55}
+.pc-pick .pc-note {flex-basis:100%}
+.pc-table-box h2 {margin-bottom:.4rem}
+.pc-counts {margin:.2rem 0 .6rem}
+.pc-tools {display:flex;flex-wrap:wrap;align-items:center;gap:.5rem 1rem;margin:0 0 .6rem}
+.pc-tools label {display:flex;align-items:center;gap:.35rem;font-weight:600}
+.pc-table {border:1px solid var(--border);border-radius:8px;background:var(--bg);font-size:.86rem}
+.pc-row {display:grid;grid-template-columns:minmax(0,2.3fr) 5.4rem 5.4rem 6.4rem minmax(0,2fr);align-items:baseline;border-bottom:1px solid var(--border)}
+.pc-row > span {padding:.3rem .5rem;min-width:0}
+.pc-head {background:var(--surface);font-weight:600;color:var(--text-2);border-radius:8px 8px 0 0}
+.pc-path {padding-left:calc(var(--d,0) * 1rem + .5rem)!important;overflow-wrap:anywhere}
+.pc-path code {font-size:.8rem}
+.pc-size {font:.76rem 'IBM Plex Mono',monospace;color:var(--text-2);text-align:right;white-space:nowrap}
+.pc-role {color:var(--text-2);font-size:.8rem;line-height:1.45}
+.pc-role sup {color:var(--warn);margin-left:.1rem}
+.pc-dir > summary,.pc-file > summary {list-style:none;cursor:pointer}
+.pc-dir > summary::-webkit-details-marker,.pc-file > summary::-webkit-details-marker {display:none}
+.pc-dirrow {background:var(--surface-2)}
+.pc-dirrow .pc-path code {font-weight:650}
+.pc-dirrow .pc-path::before {content:"▸ ";color:var(--text-2)}
+.pc-dir[open] > .pc-dirrow .pc-path::before {content:"▾ "}
+.pc-file > summary .pc-path::before {content:"＋";display:inline-block;width:1.1em;color:var(--text-2);font-size:.75rem}
+.pc-file[open] > summary .pc-path::before {content:"－"}
+.pc-file > summary:hover,.pc-dir > summary:hover {background:var(--surface)}
+.pc-file[open] > summary {background:color-mix(in srgb,var(--s1) 10%,transparent)}
+.pc-tagcell {display:flex;flex-wrap:wrap;gap:.2rem}
+.pc-tag {display:inline-block;font-size:.68rem;font-weight:600;line-height:1.3;padding:.05rem .32rem;border-radius:4px;white-space:nowrap}
+.pc-tag-both {color:var(--good);background:color-mix(in srgb,var(--good) 11%,transparent)}
+.pc-tag-same {color:var(--s1);background:color-mix(in srgb,var(--s1) 13%,transparent)}
+.pc-tag-std {color:var(--muted);background:color-mix(in srgb,var(--muted) 13%,transparent)}
+.pc-tag-chem {color:var(--s2);background:color-mix(in srgb,var(--s2) 12%,transparent)}
+.pc-only-diff .pc-file[data-tag="same"],.pc-only-diff .pc-dir[data-diff="0"] {display:none}
+.pc-only-single .pc-file:not([data-tag="std"]):not([data-tag="chem"]),.pc-only-single .pc-dir[data-single="0"] {display:none}
+.pc-viewer {padding:.7rem .7rem .9rem;border-bottom:1px solid var(--border);background:var(--surface)}
+.pc-cols {display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:.8rem}
+.pc-side {min-width:0}
+.pc-side-head {display:flex;flex-wrap:wrap;gap:.15rem .6rem;align-items:baseline;margin:0 0 .35rem;font-size:.82rem}
+.pc-side-head small {color:var(--text-2);font:.74rem 'IBM Plex Mono',monospace}
+.pc-code {margin:0;max-height:32rem;overflow:auto;background:var(--bg);border:1px solid var(--border);border-radius:6px;font:.74rem/1.55 'IBM Plex Mono',monospace;white-space:pre;tab-size:4}
+.pc-code code {display:block;counter-reset:ln;padding:.4rem .6rem .4rem 0;font:inherit;overflow-wrap:normal}
+.pc-code code > span::before {counter-increment:ln;content:counter(ln);display:inline-block;width:3.4em;margin-right:.7em;padding-right:.45em;text-align:right;color:var(--muted);border-right:1px solid var(--border);user-select:none}
+.pc-udiff code > span {display:inline-block;min-width:100%;padding-left:.6rem}
+.pc-udiff code > span::before {content:none}
+.pc-udiff .d-h {color:var(--s2);font-weight:600}
+.pc-udiff .d-a {background:color-mix(in srgb,var(--good) 15%,transparent)}
+.pc-udiff .d-d {background:color-mix(in srgb,var(--bad) 14%,transparent)}
+.pc-udiff-box {margin:0 0 .8rem}
+.pc-vtools {display:flex;flex-wrap:wrap;gap:.4rem .7rem;align-items:center;margin:0 0 .55rem}
+.pc-vtools small {color:var(--text-2);overflow-wrap:anywhere}
+.pc-diff-btn[aria-pressed="true"] {background:var(--s1);color:var(--bg);border-color:var(--s1)}
+.pc-badge {display:inline-block;font-weight:700;font-size:.78rem;color:var(--s1);border:1px solid var(--s1);border-radius:999px;padding:.05rem .6rem}
+.pc-fig {margin:0}
+.pc-fig img {display:block;max-width:100%;height:auto;border:1px solid var(--border);border-radius:6px;background:var(--bg)}
+.pc-fig figcaption {font-size:.75rem;color:var(--text-2);margin-top:.3rem;overflow-wrap:anywhere}
+.pc-missing {padding:.8rem;border:1px dashed var(--border);border-radius:6px;color:var(--text-2)}
+.pc-missing p {margin:.35rem 0 0}
+.pc-missing small {margin-left:.3rem}
+.pc .pc-npz {max-width:none;font-size:.78rem}
+.pc .pc-npz td,.pc .pc-npz th {padding:.3rem .4rem;vertical-align:top}
+.pc-cut code,.pc-note code {overflow-wrap:anywhere}
+@media (max-width:720px) {
+  .pc-cols {grid-template-columns:minmax(0,1fr)}
+  .pc-row {grid-template-columns:minmax(0,1fr) minmax(0,1fr) auto}
+  .pc-row > .pc-path,.pc-row > .pc-role {grid-column:1/-1}
+  .pc-row > .pc-role {padding-top:0}
+  .pc-row > .pc-role:empty {display:none}
+  .pc-path {padding-left:calc(var(--d,0) * .6rem + .5rem)!important}
+  .pc-size {text-align:left}
+  .pc-row:not(.pc-head) > .pc-size::before {content:attr(data-side) " ";font-family:var(--sans);color:var(--muted)}
+  .pc-head > span:nth-child(5) {display:none}
+}
