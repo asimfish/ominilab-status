@@ -1,0 +1,22 @@
+.front-block {margin:1.5rem 0 2.4rem}
+.front-control,.front-metrics {display:flex;flex-wrap:wrap;gap:1rem;margin:1rem 0}
+.front-block select {padding:.38rem;max-width:100%;background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:5px}
+.front-metrics>div {border-left:2px solid var(--border);padding:.25rem .85rem}
+.front-metrics small,.front-metrics strong {display:block}.front-metrics strong {font-size:1.3rem}
+.front-film {margin:1rem 0}.front-film video {width:min(100%,864px);height:auto;border-radius:8px;display:block;background:#182028}
+.front-film figcaption {font-size:.87rem;color:var(--text-2);margin:.4rem 0}
+.front-overflow {overflow-x:auto}.front-overflow table {border-collapse:collapse;width:100%;text-align:left;font-size:.87rem}
+.front-overflow td,.front-overflow th {padding:.45rem;border-bottom:1px solid var(--border);white-space:nowrap}
+.front-block h3 {margin:1.2rem 0 .45rem}
+#front-content details code{display:block;overflow-wrap:anywhere;white-space:pre-wrap}
+
+.front-readout {font-variant-numeric:tabular-nums;margin:.55rem 0;line-height:1.6}
+.front-jump {display:flex;flex-wrap:wrap;gap:.5rem}
+.front-jump button {border:1px solid var(--border,#a6b8b7);border-radius:5px;padding:.35rem .7rem;background:var(--bg,#fff);color:inherit;cursor:pointer}
+.front-visual{position:relative;width:100%;line-height:0}.front-visual video{width:100%;height:auto;display:block}.front-visual canvas{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
+.front-report-tabs{display:flex;flex-wrap:wrap;gap:.5rem;margin:1.4rem 0 .65rem;border-bottom:1px solid var(--border);padding-bottom:.5rem}
+.front-report-tabs button,.front-film button,.front-control select{font:inherit}
+.front-report-tabs button{padding:.5rem .8rem;background:transparent;border:1px solid var(--border,#899aab);border-radius:.35rem;color:inherit;cursor:pointer}
+.front-report-tabs button[aria-pressed=true]{background:#174c54;border-color:#174c54;color:white}
+.front-contact-readout{font-variant-numeric:tabular-nums}.front-visual+label{display:block;margin-top:.6rem}
+.front-overflow td{max-width:32rem;white-space:normal}.front-overflow th{white-space:normal}.front-evidence{overflow-wrap:anywhere}.front-jump a{margin-right:.6rem}

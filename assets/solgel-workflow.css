@@ -1,0 +1,21 @@
+.sg-workflow {padding-block:2rem 5rem;max-width:80rem}
+.sg-workflow h1 {font-size:clamp(1.8rem,4vw,3rem);margin:0}
+.sg-workflow h2 {margin:.2rem 0 .7rem}
+.sg-workflow nav {display:flex;gap:.65rem 1.25rem;flex-wrap:wrap;padding:1rem 0}
+.sg-workflow section {scroll-margin-top:5rem;margin-top:1.3rem;border-top:1px solid var(--line,#adb5bd);padding-top:1.15rem}
+.sg-workflow table {border-collapse:collapse;width:100%;font-size:.9rem}
+.sg-workflow th,.sg-workflow td {text-align:left;vertical-align:top;padding:.5rem .65rem;border-bottom:1px solid var(--line,#bbb)}
+.sg-workflow .scroll {overflow-x:auto;margin:.65rem 0}
+.sg-workflow .numbers {font-variant-numeric:tabular-nums}
+.sg-workflow details {padding:.55rem .1rem;border-bottom:1px solid var(--line,#aaa)}
+.sg-workflow summary {cursor:pointer;font-weight:600}
+.sg-workflow select {font:inherit;max-width:100%;padding:.4rem .6rem}
+.sg-workflow label {font-weight:600}
+.sg-workflow code {word-break:break-all}
+.sg-workflow .exception {color:var(--text);font-weight:700}
+.sg-workflow li {margin:.4rem 0}
+.sg-workflow figure {margin:1rem 0;max-width:50rem}
+.sg-workflow figcaption {font-weight:600}
+.sg-workflow video {display:block;width:100%;max-height:28rem;margin:.6rem 0}
+.sg-workflow figure img {display:block;max-width:100%;height:auto;margin:.6rem 0}
+.sg-workflow .sample-view {display:inline-block;margin-inline-start:1em}
